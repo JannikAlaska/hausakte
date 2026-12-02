@@ -20,7 +20,7 @@ import { isSupabaseMode, supa } from '../supa.js';
 import { RoomLock } from './building.jsx';
 import { lineLength, linePlanPts, fixtureAnchor, dedup3, relink, roomOfPoint, resizeLine, dimLength, roomSides, setRoomSide, splitAtJunctions } from '../planops.js';
 import { uid, deepClone, fmtFixed, fmtNum, parseNum } from '../util.js';
-import { furnType, furnSize, furnToPlan, hitFurniture, placeFurniture, snapToWalls, furnName } from '../furniture.js';
+import { furnType, furnSize, furnToPlan, hitFurniture, placeFurniture, snapToWalls, snapPiece, furnName } from '../furniture.js';
 import { PlanFurniture, FurnitureSymbol, FurnitureHandles, furnHandles, FurnitureToolProps, FurnitureProps, FurnitureSummary, normRot } from './furniture.jsx';
 import { ElecExportDialog } from './elecexport.jsx';
 
@@ -820,7 +820,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
         setDrag({ kind: 'furnMove', id: hf.id, p0: p, x0: hf.x, y0: hf.y, from: deepClone(floor) });
         return;
       }
-      const nf = { id: uid('fu'), ...placeFurniture(furnKey, p, walls, grid) };
+      const nf = { id: uid('fu'), ...placeFurniture(furnKey, p, walls, grid, furniture) };
       mutate((f) => ({ ...f, furniture: [...(f.furniture || []), nf] }), { refresh: false });
       setSel({ kind: 'furn', id: nf.id });
       setCursor(null);
@@ -1092,7 +1092,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
           setCursor({ p, fix: { kind: fixOpts.kind, x: sf.p[0], y: sf.p[1] } });
         }
       } else if (tool === 'furniture' && e.pointerType !== 'touch') {
-        setCursor(hitFurniture(p, furniture, 6 / view.s) ? null : { p, furn: { id: 'ghost', ...placeFurniture(furnKey, p, walls, grid) } });
+        setCursor(hitFurniture(p, furniture, 6 / view.s) ? null : { p, furn: { id: 'ghost', ...placeFurniture(furnKey, p, walls, grid, furniture) } });
       } else if (cursor) setCursor(null);
       return;
     }
@@ -1200,9 +1200,9 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
         ny = r3(Math.round((drag.y0 + p[1] - drag.p0[1]) / grid) * grid);
       if (!drag.moved && Math.hypot(nx - drag.x0, ny - drag.y0) < 0.02) return;
       Object.assign(it, { x: nx, y: ny });
-      // magnetic walls; hold Alt to place freely
+      // magnetic walls and neighbouring pieces (a row of kitchen cabinets closes up); hold Alt to place freely
       if (!e.altKey) {
-        const sn = snapToWalls(it, f.walls || []);
+        const sn = snapPiece(it, f.walls || [], f.furniture || []);
         Object.assign(it, { x: sn.x, y: sn.y });
       }
       save(f, { undo: false, refresh: false });
@@ -1402,7 +1402,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
   const focusDims = focus ? roomDims(focus.room, floor) : null;
   const hiddenSet = new Set(ui.hiddenWalls || []);
   const hints = {
-    select: selFurn ? 'Möbel ziehen verschiebt es (rastet an Wänden ein, Alt = frei), runder Griff dreht, Eckquadrat ändert die Größe. R dreht um 90°, M spiegelt, Pfeiltasten verschieben um 1 cm.' : 'Klicken wählt Wände, Öffnungen, Räume, Treppen und Möbel. Wand ziehen verschiebt sie, Endpunkte ziehen ändert die Länge. Leere Fläche ziehen verschiebt die Ansicht.',
+    select: selFurn ? 'Möbel ziehen verschiebt es (rastet an Wänden und an Nachbarmöbeln ein, Alt = frei), runder Griff dreht, Eckquadrat ändert die Größe. R dreht um 90°, M spiegelt, Pfeiltasten verschieben um 1 cm.' : 'Klicken wählt Wände, Öffnungen, Räume, Treppen und Möbel. Wand ziehen verschiebt sie, Endpunkte ziehen ändert die Länge. Leere Fläche ziehen verschiebt die Ansicht.',
     furniture: `${furnType(furnKey).name} (${Math.round(furnType(furnKey).w * 100)} × ${Math.round(furnType(furnKey).d * 100)} cm): in den Grundriss klicken zum Platzieren. Ziehen verschiebt, runder Griff dreht, Eckquadrat ändert die Größe.`,
     wall: chain ? 'Weiter klicken für die nächste Wand · Länge eintippen + Enter · Esc oder Doppelklick beendet' : 'Startpunkt klicken. Punkte rasten an Wandenden und auf Wänden ein.',
     room: 'In einen geschlossenen Bereich klicken – der Raum wird aus den Wänden erkannt.',
@@ -1697,7 +1697,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
         ) : tool === 'photo' ? (
           <PhotoToolInfo spots={photoSpots} counts={photoCounts} onSelect={(id) => setSel({ kind: 'photo', id })} />
         ) : tool === 'furniture' ? (
-          <FurnitureToolProps type={furnKey} setType={(k) => { setFurnKey(k); setSel(null); }} selected={selFurn} mutate={mutate} onDelete={deleteSelection} onDetails={() => setTool('select')} />
+          <FurnitureToolProps type={furnKey} setType={(k) => { setFurnKey(k); setSel(null); }} selected={selFurn} others={furniture} walls={walls} mutate={mutate} onDelete={deleteSelection} onDetails={() => setTool('select')} />
         ) : selFurn ? (
           <FurnitureProps f={selFurn} floor={floor} mutate={mutate} onDelete={deleteSelection} onSelect={(id) => setSel({ kind: 'furn', id })} />
         ) : selWall ? (

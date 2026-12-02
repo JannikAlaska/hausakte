@@ -7,7 +7,7 @@ import { aiChat, aiErrorText, isHardAiError, AI_DISCLAIMER } from '../ai.js';
 import { createProject, patchProject, addFunding, addCost, addConstraint, addMilestone, deleteMilestone, addMeeting, addNote, updateNote, deleteNote } from '../actions.js';
 import { resolveRef, createsCycle, msRef, sortFloors } from '../metrics.js';
 import { floorPlanInfo, measurePoints, dimLength, lineLength, resizeLine, relink, r3, roomOfPoint, wallFrontPoint } from '../planops.js';
-import { FURNITURE, RAD_TYPES, furnType, furnSize, placeFurniture, snapToWalls, radiatorOutput, furnName } from '../furniture.js';
+import { FURNITURE, RAD_TYPES, furnType, furnSize, placeFurniture, snapToWalls, radiatorOutput, furnName, snapPiece } from '../furniture.js';
 import { labelPoint } from '../geometry.js';
 import { lineKind, WALL_BUILDS, wallBuild } from '../catalog.js';
 import { updateDoc } from '../store.js';
@@ -456,10 +456,10 @@ export function makeTools(log, ask = async () => false) {
           if (input.roomId && !room) throw new Error('Unbekannte roomId');
           const p = input.wallId ? wallFrontPoint(f, String(input.wallId), room?.id, input.along, (size.d ?? furnType(input.type).d) / 2) : room ? labelPoint(room.poly) : null;
           if (!p) throw new Error('roomId oder wallId angeben');
-          const placed = placeFurniture(input.type, p, f.walls || [], 0.01);
+          const placed = placeFurniture(input.type, p, f.walls || [], 0.01, f.furniture || []);
           const x = { id: 'fu' + Math.random().toString(36).slice(2, 10), ...placed, ...size, label: str(input.label, 80), status: input.status === 'geplant' ? 'geplant' : 'bestand', by: 'ki' };
-          // own sizes: stay flush with the wall
-          if (Object.keys(size).length) Object.assign(x, (({ x: sx, y: sy }) => ({ x: sx, y: sy }))(snapToWalls(x, f.walls || [])));
+          // own sizes: stay flush with the wall and the pieces next to it
+          if (Object.keys(size).length) Object.assign(x, (({ x: sx, y: sy }) => ({ x: sx, y: sy }))(snapPiece(x, f.walls || [], f.furniture || [])));
           updateDoc('floors', f.id, (fl) => ({ ...fl, furniture: [...(fl.furniture || []), x] }), 50);
           log({ kind: 'plan', floorId: f.id, text: `${furnType(x.type).name} in ${roomOfPoint(f, x)?.name || f.short || f.name} gestellt` });
           return { id: x.id, room: roomOfPoint(f, x)?.name || null, rotation: x.rot, size_cm: `${Math.round((x.w ?? 0) * 100)} × ${Math.round((x.d ?? 0) * 100)}`, ...(radiatorOutput(x) ? { heatOutput_W: radiatorOutput(x) } : {}) };

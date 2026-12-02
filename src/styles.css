@@ -1131,6 +1131,9 @@ textarea.auto-text { display: block; resize: none; overflow: hidden; line-height
 .meet-derived li span { flex: 1; min-width: 0; }
 .meet-derived li.is-done span { text-decoration: line-through; color: var(--ink-3); }
 .meet-derived input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+.furn-overlap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); }
+.furn-overlap > span { flex: 1; min-width: 140px; }
+.furn-overlap .ico { color: var(--warn); flex: none; }
 .meet-decs { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .meet-dec { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 8px 7px 10px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: 9px; background: var(--accent-soft); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
 .meet-dec > span { flex: 1; min-width: 0; }

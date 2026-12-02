@@ -1,7 +1,7 @@
 // Furniture in the floor plan: plan symbols (scaled to the entered size), catalog with previews and the properties panel.
 import { Icon } from './icons.jsx';
 import { Btn, Field, TextInput, NumInput, Select, Seg, ConfirmBtn } from './common.jsx';
-import { FURNITURE, FURN_CATS, FURN_SWATCHES, RAD_TYPES, furnType, furnColor, furnSize, furnToPlan, wallAlign, snapToWalls, standsAtWall, radType, radiatorOutput, furnName, isRadiator } from '../furniture.js';
+import { FURNITURE, FURN_CATS, FURN_SWATCHES, RAD_TYPES, furnType, furnColor, furnSize, furnToPlan, wallAlign, snapToWalls, snapPiece, resizeFurniture, furnitureOverlaps, overlapFix, pushRow, standsAtWall, radType, radiatorOutput, furnName, isRadiator } from '../furniture.js';
 import { roomOfPoint } from '../planops.js';
 import { uid } from '../util.js';
 
@@ -586,11 +586,12 @@ function keepBack(f, patch) {
   return { ...patch, x: r3(anchor[0] + off[0]), y: r3(anchor[1] + off[1]) };
 }
 
-function SizeFields({ f, set, compact }) {
+function SizeFields({ f, set, compact, others = [] }) {
   const t = furnType(f.type);
   const { w, d, h } = furnSize(f);
-  // the piece grows from its back left corner, so it stays against the wall it stands at
-  const resize = (patch) => set(keepBack(f, patch));
+  // the piece grows from its back left corner, so it stays against the wall it stands at – or from the right
+  // one when a neighbour stands flush on the right, so it does not grow into it
+  const resize = (patch) => set(resizeFurniture(f, patch, others));
   return (
     <div className="grid3 furn-size">
       <Field label="Breite">
@@ -639,15 +640,58 @@ export function duplicateFurniture(f, list) {
   return [...list, copy];
 }
 
-export function alignFurnitureToWall(f, walls) {
+export function alignFurnitureToWall(f, walls, others = []) {
   const { d } = furnSize(f);
   const al = wallAlign([f.x, f.y], walls, d, 3);
   if (!al) return null;
-  const { x, y } = snapToWalls({ ...f, ...al }, walls);
+  const { x, y } = snapPiece({ ...f, ...al }, walls, others);
   return { ...al, x, y };
 }
 
-export function FurnitureToolProps({ type, setType, selected, mutate, onDelete, onDetails }) {
+// "Überlappt mit Spüle um 4 cm" and a button that moves the piece flush – or, when there is too little room
+// between a wall and the neighbour, one that makes it narrower to fit
+const cm1 = (m) => String(Math.round(m * 1000) / 10).replace('.', ',');
+function OverlapNote({ f, others, walls, set, mutate }) {
+  const rest = others.filter((x) => x.id !== f.id);
+  const hits = furnitureOverlaps([f, ...rest]).filter((o) => o.a.id === f.id || o.b.id === f.id);
+  if (!hits.length) return null;
+  const names = hits.map((o) => {
+    const g = o.a.id === f.id ? o.b : o.a;
+    return `${g.label || furnName(g)} um ${cm1(o.overlap)} cm`;
+  });
+  const fix = overlapFix(f, walls, rest);
+  // push the neighbour (and the pieces behind it) away – or, when it stands against a wall, this piece and the
+  // ones on its other side
+  const push = fix?.kind === 'shrink' ? pushRow(f, walls, rest) || pushRow(fix.neighbour, walls, [f, ...rest.filter((x) => x.id !== fix.neighbour.id)]) : null;
+  const pushAll = () =>
+    mutate((fl) => {
+      const by = new Map(push.map((x) => [x.id, x]));
+      return { ...fl, furniture: (fl.furniture || []).map((x) => (by.has(x.id) ? { ...x, x: by.get(x.id).x, y: by.get(x.id).y } : x)) };
+    }, { refresh: false });
+  return (
+    <div className="furn-overlap" role="status">
+      <Icon name="alert" size={15} />
+      <span className="small">
+        Überlappt mit {names.join(' und ')}.
+        {fix?.kind === 'shrink' ? ` Bis zur Wand ist nur Platz für ${cm1(fix.w)} cm – die Möbel sind hier ${cm1(fix.overlap)} cm zu breit für den Platz im Grundriss.${push ? ' Auf der anderen Seite der Zeile ist noch Luft.' : ''}` : ''}
+      </span>
+      <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
+        {push ? (
+          <Btn small kind="soft" onClick={pushAll}>
+            {push.length === 1 ? `${push[0].id === f.id ? 'Dieses Möbel' : 'Den Nachbarn'}` : `${push.length} Möbel`} {cm1(fix.overlap)} cm verschieben
+          </Btn>
+        ) : null}
+        {fix ? (
+          <Btn small kind={push ? 'ghost' : 'soft'} onClick={() => set(fix.patch)}>
+            {fix.kind === 'shrink' ? `Auf ${cm1(fix.w)} cm verkleinern` : 'Bündig rücken'}
+          </Btn>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function FurnitureToolProps({ type, setType, selected, others = [], walls = [], mutate, onDelete, onDetails }) {
   const set = (patch) => mutate((fl) => ({ ...fl, furniture: (fl.furniture || []).map((x) => (x.id === selected.id ? { ...x, ...patch } : x)) }), { refresh: false });
   const st = selected ? furnType(selected.type) : null;
   return (
@@ -661,7 +705,8 @@ export function FurnitureToolProps({ type, setType, selected, mutate, onDelete, 
             </span>
             <ConfirmBtn onConfirm={onDelete}>{''}</ConfirmBtn>
           </div>
-          <SizeFields f={selected} set={set} compact />
+          <SizeFields f={selected} set={set} compact others={others} />
+          <OverlapNote f={selected} others={others} walls={walls} set={set} mutate={mutate} />
           <RotateButtons f={selected} set={set} />
           <button className="link small" onClick={onDetails}>
             Farbe, Bezeichnung & mehr →
@@ -706,7 +751,8 @@ export function FurnitureProps({ f, floor, mutate, onDelete, onSelect }) {
       <Field label="Bezeichnung">
         <TextInput id={'furn-label-' + f.id} value={f.label || ''} onChange={(v) => set({ label: v })} placeholder={`z. B. ${t.cat === 'kueche' ? 'Spülmaschine Bosch' : t.cat === 'schlafen' ? 'Bett Gästezimmer' : 'Erbstück, neu kaufen …'}`} />
       </Field>
-      <SizeFields f={f} set={set} />
+      <SizeFields f={f} set={set} others={floor.furniture || []} />
+      <OverlapNote f={f} others={floor.furniture || []} walls={walls} set={set} mutate={mutate} />
       <div className="spread small muted" style={{ marginTop: -4 }}>
         <span>Standard: {cm(t.w)} × {cm(t.d)} × {cm(t.h)} cm</span>
         {furnSize(f).w !== t.w || furnSize(f).d !== t.d || furnSize(f).h !== t.h ? (
@@ -730,7 +776,7 @@ export function FurnitureProps({ f, floor, mutate, onDelete, onSelect }) {
           kind="ghost"
           icon="magic"
           onClick={() => {
-            const al = alignFurnitureToWall(f, walls);
+            const al = alignFurnitureToWall(f, walls, floor.furniture || []);
             if (al) set(al);
           }}
           disabled={!walls.length}

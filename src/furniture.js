@@ -500,8 +500,193 @@ export function snapToWalls(f, walls, tol = 0.12) {
   return { x: r3(x), y: r3(y), snapped: used.length };
 }
 
-// a new piece at point p: catalog size, back against a nearby wall when it usually stands there
-export function placeFurniture(type, p, walls, grid = 0.05) {
+// ---------- pieces against each other ----------
+// Pieces that are placed freely and may overlap others on purpose (a rug under a table, chairs at a table).
+const LOOSE = (f) => FREE_KINDS.has(furnType(f.type).kind);
+// height band a piece occupies: base cabinets (0–0.9 m) and wall cabinets (1.45–2.15 m) never touch
+const band = (f) => {
+  const t = furnType(f.type);
+  const e = f.elev ?? t.elev ?? 0;
+  return [e, e + furnSize(f).h];
+};
+// extent of piece g in the local frame of piece f: [x0, x1, y0, y1]
+function extentIn(f, g) {
+  const xs = [],
+    ys = [];
+  for (const c of furnCorners(g)) {
+    const [lx, ly] = planToFurn(f, c);
+    xs.push(lx);
+    ys.push(ly);
+  }
+  return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+}
+// same orientation or turned by a multiple of 90°
+const square = (a, b) => {
+  const d = ((((a.rot || 0) - (b.rot || 0)) % 90) + 90) % 90;
+  return d < 2 || d > 88;
+};
+
+// The neighbours that stand side by side with f (left/right along its width, front/back along its depth) and
+// how far f would have to move to touch each one: gap > 0 is free space, gap < 0 an overlap.
+function neighbours(f, others) {
+  const { w, d } = furnSize(f);
+  const [fb0, fb1] = band(f);
+  const out = [];
+  for (const g of others || []) {
+    if (!g || g.id === f.id || g.hidden || LOOSE(g) || !square(f, g)) continue;
+    const [gb0, gb1] = band(g);
+    if (Math.min(fb1, gb1) - Math.max(fb0, gb0) < 0.05) continue;
+    const [x0, x1, y0, y1] = extentIn(f, g);
+    const gw = x1 - x0,
+      gd = y1 - y0;
+    // side by side along the width: their depths overlap by a good part
+    const shareY = Math.min(d / 2, y1) - Math.max(-d / 2, y0);
+    if (shareY > 0.3 * Math.min(d, gd)) {
+      if (x0 + x1 > 0) out.push({ g, axis: 'x', side: 1, gap: x0 - w / 2 });
+      else out.push({ g, axis: 'x', side: -1, gap: -w / 2 - x1 });
+    }
+    // one behind the other along the depth
+    const shareX = Math.min(w / 2, x1) - Math.max(-w / 2, x0);
+    if (shareX > 0.3 * Math.min(w, gw)) {
+      if (y0 + y1 > 0) out.push({ g, axis: 'y', side: 1, gap: y0 - d / 2 });
+      else out.push({ g, axis: 'y', side: -1, gap: -d / 2 - y1 });
+    }
+  }
+  return out;
+}
+
+// Moves a piece flush against neighbouring pieces it almost touches (gap up to tol) or slightly overlaps (up to
+// maxOverlap): at most one neighbour per axis, the nearest. Deeper overlaps are taken as intended (e.g. a piece
+// standing in front of another) and left alone, as are rugs, tables and chairs.
+export function snapToFurniture(f, others, { tol = 0.08, maxOverlap = 0.2 } = {}) {
+  if (LOOSE(f)) return { x: f.x, y: f.y, snapped: 0 };
+  const { ux, uy } = axes(f.rot);
+  let x = f.x,
+    y = f.y,
+    n = 0;
+  for (const axis of ['x', 'y']) {
+    const near = neighbours({ ...f, x, y }, others)
+      .filter((c) => c.axis === axis && c.gap <= tol && c.gap >= -maxOverlap)
+      .sort((a, b) => Math.abs(a.gap) - Math.abs(b.gap))[0];
+    if (!near || Math.abs(near.gap) < 0.0005) continue;
+    const u = axis === 'x' ? ux : uy;
+    const m = near.side * near.gap;
+    x += u[0] * m;
+    y += u[1] * m;
+    n++;
+  }
+  return { x: r3(x), y: r3(y), snapped: n };
+}
+
+// Walls first, then the neighbouring pieces – unless that would push the piece into a wall again
+export function snapPiece(f, walls, others) {
+  const w = snapToWalls(f, walls);
+  const g = snapToFurniture({ ...f, x: w.x, y: w.y }, others);
+  if (!g.snapped) return w;
+  const back = snapToWalls({ ...f, x: g.x, y: g.y }, walls);
+  return Math.hypot(back.x - g.x, back.y - g.y) < 0.002 ? g : w;
+}
+
+// New width/depth from the size fields: the piece keeps its back left corner – or its back right corner when a
+// neighbour stands flush on the right and none on the left, so it grows into free space instead of into the
+// neighbour.
+export function resizeFurniture(f, patch, others = []) {
+  const { w, d } = furnSize(f);
+  const nw = patch.w ?? w,
+    nd = patch.d ?? d;
+  const flush = neighbours(f, others).filter((c) => c.axis === 'x' && Math.abs(c.gap) < 0.015);
+  const right = flush.some((c) => c.side === 1) && !flush.some((c) => c.side === -1) && nw > w;
+  const anchor = furnToPlan(f, right ? w / 2 : -w / 2, -d / 2);
+  const off = furnToPlan({ ...f, w: nw, d: nd, x: 0, y: 0 }, right ? -nw / 2 : nw / 2, nd / 2);
+  return { ...patch, x: r3(anchor[0] + off[0]), y: r3(anchor[1] + off[1]) };
+}
+
+// How to end an overlap with a neighbour standing side by side: move the piece flush ({ kind: 'move', patch }),
+// or – when a wall or another piece on the other side leaves too little room – make it narrower by the
+// overlap, keeping the side away from the neighbour ({ kind: 'shrink', overlap, w, neighbour, patch }).
+export function overlapFix(f, walls, others) {
+  const over = (g) => neighbours(g, others).filter((c) => c.axis === 'x' && c.gap < -0.005 && c.gap >= -0.3);
+  if (!over(f).length) return null;
+  const mv = snapToFurniture(f, others, { tol: 0.08, maxOverlap: 0.3 });
+  const back = snapToWalls({ ...f, x: mv.x, y: mv.y }, walls);
+  const moved = { ...f, x: back.x, y: back.y };
+  const left = over(moved).sort((a, b) => a.gap - b.gap);
+  if (!left.length) return { kind: 'move', patch: { x: back.x, y: back.y } };
+  const c = left[0];
+  const o = r3(-c.gap);
+  const { w } = furnSize(f);
+  const nw = r3(w - o);
+  if (nw < 0.1) return null;
+  const { ux } = axes(f.rot);
+  const shift = (-c.side * o) / 2;
+  return { kind: 'shrink', overlap: o, w: nw, neighbour: c.g, patch: { w: nw, x: r3(back.x + ux[0] * shift), y: r3(back.y + ux[1] * shift) } };
+}
+
+// how deep a piece sticks into a wall (0 when it does not)
+export function wallPenetration(f, walls) {
+  const { w, d } = furnSize(f);
+  const { ux, uy } = axes(f.rot);
+  let worst = 0;
+  for (const wl of walls || []) {
+    const wi = wallInfo(wl);
+    if (!wi) continue;
+    const { u, n } = wi;
+    const eN = (Math.abs(n[0] * ux[0] + n[1] * ux[1]) * w) / 2 + (Math.abs(n[0] * uy[0] + n[1] * uy[1]) * d) / 2;
+    const eU = (Math.abs(u[0] * ux[0] + u[1] * ux[1]) * w) / 2 + (Math.abs(u[0] * uy[0] + u[1] * uy[1]) * d) / 2;
+    const rel = [f.x - wl.a[0], f.y - wl.a[1]];
+    const along = rel[0] * u[0] + rel[1] * u[1];
+    if (along < -eU + 0.01 || along > wi.L + eU - 0.01) continue;
+    const gap = Math.abs(rel[0] * n[0] + rel[1] * n[1]) - wi.t / 2 - eN;
+    if (gap < 0 && gap > -eN) worst = Math.max(worst, -gap);
+  }
+  return worst;
+}
+
+// The other way out of an overlap: push the neighbour – and every piece standing flush behind it – away by the
+// overlap, as long as none of them runs into a wall. -> [{ id, x, y }] or null
+export function pushRow(f, walls, others) {
+  const first = neighbours(f, others)
+    .filter((c) => c.axis === 'x' && c.gap < -0.005 && c.gap >= -0.3)
+    .sort((a, b) => a.gap - b.gap)[0];
+  if (!first) return null;
+  const o = -first.gap;
+  const { ux } = axes(f.rot);
+  const dir = [ux[0] * first.side * o, ux[1] * first.side * o];
+  const moved = new Map();
+  const queue = [first.g];
+  while (queue.length) {
+    const g = queue.shift();
+    if (moved.has(g.id)) continue;
+    const ng = { ...g, x: r3(g.x + dir[0]), y: r3(g.y + dir[1]) };
+    if (wallPenetration(ng, walls) > wallPenetration(g, walls) + 0.002) return null;
+    moved.set(g.id, ng);
+    if (moved.size > 30) return null;
+    // whatever the moved piece now runs into is pushed as well
+    for (const h of others) if (h.id !== f.id && !moved.has(h.id) && neighbours(ng, [h]).some((c) => c.gap < -0.002 && c.gap >= -0.3)) queue.push(h);
+  }
+  return [...moved.values()].map((g) => ({ id: g.id, x: g.x, y: g.y }));
+}
+
+// pieces of a list that overlap a neighbour standing side by side (more than 5 mm): [{ a, b, overlap }]
+export function furnitureOverlaps(list) {
+  const out = [];
+  const seen = new Set();
+  for (const f of list || []) {
+    if (LOOSE(f)) continue;
+    for (const c of neighbours(f, list)) {
+      if (c.gap > -0.005 || c.gap < -0.3) continue;
+      const key = [f.id, c.g.id].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ a: f, b: c.g, overlap: r3(-c.gap) });
+    }
+  }
+  return out;
+}
+
+// a new piece at point p: catalog size, back against a nearby wall when it usually stands there, flush against
+// the pieces next to it
+export function placeFurniture(type, p, walls, grid = 0.05, others = []) {
   const t = furnType(type);
   const snap = (v) => r3(Math.round(v / grid) * grid);
   const f = { type, x: snap(p[0]), y: snap(p[1]), w: t.w, d: t.d, h: t.h, rot: 0 };
@@ -510,7 +695,7 @@ export function placeFurniture(type, p, walls, grid = 0.05) {
     const al = wallAlign(p, walls, t.d, Math.max(0.6, t.d / 2 + 0.5));
     if (al) Object.assign(f, al);
   }
-  const { x, y } = snapToWalls(f, walls);
+  const { x, y } = snapPiece(f, walls, others);
   return { ...f, x, y };
 }
 
