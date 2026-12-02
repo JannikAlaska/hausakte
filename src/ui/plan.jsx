@@ -201,7 +201,8 @@ function snapSegments(walls, faces) {
 }
 
 function snapPoint(raw, { from, walls, s, grid, ortho, extra = [], faces = false }) {
-  const tolE = 11 / s;
+  // dimensions catch corners and wall faces from a little further away: aiming at a thin edge is fiddly
+  const tolE = (faces ? 14 : 11) / s;
   let best = null,
     bd = tolE;
   for (const w of walls)
@@ -231,9 +232,10 @@ function snapPoint(raw, { from, walls, s, grid, ortho, extra = [], faces = false
   }
   const tolW = 9 / s;
   let bw = null,
-    bwd = tolW;
+    bwd = Infinity;
   for (const w of snapSegments(walls, faces)) {
     const r = distToSeg(p, w.a, w.b);
+    if (r.d >= (faces && !w.axis ? 14 / s : tolW)) continue;
     const dd = r.d + (faces && w.axis ? 4 / s : 0);
     if (dd < bwd) {
       bwd = dd;
