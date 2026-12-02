@@ -183,7 +183,24 @@ function refreshRooms(floor) {
   return { ...floor, rooms };
 }
 
-function snapPoint(raw, { from, walls, s, grid, ortho, extra = [] }) {
+// The lines a point can snap onto: each wall's axis; for dimensions also both faces of the wall (inner and
+// outer side), so a dimension can measure the clear width of a room.
+function snapSegments(walls, faces) {
+  const out = [];
+  for (const w of walls) {
+    // with faces, the axis only wins when the pointer is clearly on it (a 4 px handicap): what you measure in
+    // a room is usually the clear width between the wall faces
+    out.push({ a: w.a, b: w.b, axis: true });
+    if (!faces) continue;
+    const { L, n } = wallFrame(w);
+    if (L < 0.01) continue;
+    const h = (w.t || 0) / 2;
+    for (const k of [h, -h]) out.push({ a: add(w.a, mul(n, k)), b: add(w.b, mul(n, k)) });
+  }
+  return out;
+}
+
+function snapPoint(raw, { from, walls, s, grid, ortho, extra = [], faces = false }) {
   const tolE = 11 / s;
   let best = null,
     bd = tolE;
@@ -215,10 +232,11 @@ function snapPoint(raw, { from, walls, s, grid, ortho, extra = [] }) {
   const tolW = 9 / s;
   let bw = null,
     bwd = tolW;
-  for (const w of walls) {
+  for (const w of snapSegments(walls, faces)) {
     const r = distToSeg(p, w.a, w.b);
-    if (r.d < bwd) {
-      bwd = r.d;
+    const dd = r.d + (faces && w.axis ? 4 / s : 0);
+    if (dd < bwd) {
+      bwd = dd;
       bw = { w, r };
     }
   }
@@ -681,9 +699,13 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
   };
   const wiring = tool === 'line' || tool === 'riser' || tool === 'select' || tool === 'measure';
   const measuring = tool === 'measure' || (tool === 'select' && sel?.kind === 'dim');
+  // inner corners of the rooms (where the wall faces meet) as snap points for dimensions
+  const innerCorners = measuring ? (floor.rooms || []).flatMap((r) => (r.poly?.length > 2 ? r.poly.map((q) => [q[0], q[1]]) : [])) : [];
   const snapOpts = (from) => ({
     from, walls, s: view.s, grid, ortho,
-    extra: [...(chain?.pts || []), ...(wiring ? [...points.map((q) => [q.x, q.y]), ...lines.filter((l) => !l.auto).flatMap((l) => linePlanPts(l))] : []), ...(measuring ? jambPoints(walls) : [])],
+    extra: [...(chain?.pts || []), ...(wiring ? [...points.map((q) => [q.x, q.y]), ...lines.filter((l) => !l.auto).flatMap((l) => linePlanPts(l))] : []), ...(measuring ? [...jambPoints(walls), ...innerCorners] : [])],
+    // dimensions also snap onto the inner and outer faces of the walls
+    faces: measuring,
   });
 
   const deleteSelection = () => {
