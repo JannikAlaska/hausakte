@@ -51,16 +51,6 @@ function loadInstallFilter() {
   }
 }
 
-// the two residents walking through the 3D model (setting of this device)
-const PEOPLE_KEY = 'hausakte-people';
-function loadShowPeople() {
-  try {
-    return localStorage.getItem(PEOPLE_KEY) !== '0';
-  } catch {
-    return true;
-  }
-}
-
 // key figures and project strip over the 3D model can be folded to one line (setting of this device)
 const HUD_KEY = 'hausakte-hud';
 function loadHud() {
@@ -75,7 +65,6 @@ function loadHud() {
 let ui = {
   ...routeFromHash(),
   ...loadHud(),
-  showPeople: loadShowPeople(),
   hiddenWalls: loadHiddenWalls(),
   installFilter: loadInstallFilter(),
   mode: 'all', // 'all' | 'floor' | 'explode'
@@ -180,9 +169,3 @@ export function setHudCompact(part, on) {
   setUI(next);
 }
 
-export function setShowPeople(on) {
-  try {
-    localStorage.setItem(PEOPLE_KEY, on ? '1' : '0');
-  } catch {}
-  setUI({ showPeople: !!on });
-}

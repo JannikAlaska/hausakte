@@ -2939,32 +2939,45 @@ const FILTER_LABEL = { alle: 'Bestand + geplant', bestand: 'nur Bestand', geplan
 // the totals an electrician counts (sockets and switches including those in combinations)
 function roomFixtureCounts(floor, room, filter) {
   const pts = (floor.points || []).filter((q) => statusShown(filter, q.status || 'bestand') && roomOfPoint(floor, q)?.id === room.id);
+  // one group per kind and size: "Steckdose 3-fach", "Steckdose einfach", "Schalter + Steckdose (1 + 2)" …
   const by = new Map();
   const tot = { sockets: 0, switches: 0, lamps: 0, net: 0, water: 0, gas: 0 };
   for (const q of pts) {
     const k = fixtureKind(q.kind);
-    const e = by.get(k.key) || { kind: k, n: 0, gangs: 0, sw: 0, so: 0 };
+    const c = k.combo ? comboParts(q) : null;
+    const size = k.multi ? Math.max(1, q.count || 1) : 1;
+    const key = c ? `${k.key}:${c.switches}+${c.sockets}` : `${k.key}:${size}`;
+    const e = by.get(key) || { key, kind: k, order: FIXTURE_KINDS.indexOf(k), size, combo: c, n: 0 };
     e.n++;
-    if (k.combo) {
-      const c = comboParts(q);
-      e.sw += c.switches;
-      e.so += c.sockets;
+    by.set(key, e);
+    if (c) {
       tot.switches += c.switches;
       tot.sockets += c.sockets;
-    } else {
-      const g = k.multi ? Math.max(1, q.count || 1) : 1;
-      e.gangs += g;
-      if (q.kind === 'steckdose') tot.sockets += g;
-      else if (q.kind === 'schalter') tot.switches += g;
-      else if (q.kind === 'netzwerk') tot.net += g;
-      else if (q.kind === 'lampe') tot.lamps += 1;
-      else if (q.kind === 'wasser') tot.water += 1;
-      else if (q.kind === 'gas') tot.gas += 1;
-    }
-    by.set(k.key, e);
+    } else if (q.kind === 'steckdose') tot.sockets += size;
+    else if (q.kind === 'schalter') tot.switches += size;
+    else if (q.kind === 'netzwerk') tot.net += size;
+    else if (q.kind === 'lampe') tot.lamps += 1;
+    else if (q.kind === 'wasser') tot.water += 1;
+    else if (q.kind === 'gas') tot.gas += 1;
   }
-  return { list: FIXTURE_KINDS.filter((k) => by.has(k.key)).map((k) => by.get(k.key)), tot, n: pts.length };
+  const list = [...by.values()].sort((a, b) => a.order - b.order || (a.combo && b.combo ? b.combo.sockets + b.combo.switches - (a.combo.sockets + a.combo.switches) : b.size - a.size));
+  return { list, tot, n: pts.length };
 }
+// "Steckdose 3-fach", "Lichtschalter einfach", "Schalter + Steckdose" (+ "1 Schalter, 2 Steckdosen")
+const UNIT = { steckdose: ['Steckdose', 'Steckdosen'], schalter: ['Schalter', 'Schalter'], netzwerk: ['Anschluss', 'Anschlüsse'] };
+function groupLabel(e) {
+  if (e.combo) return { name: e.kind.name, note: `${e.combo.switches} Schalter, ${e.combo.sockets} Steckdose${e.combo.sockets === 1 ? '' : 'n'}` };
+  if (!e.kind.multi) return { name: e.kind.name, note: '' };
+  const u = UNIT[e.kind.key] || ['', ''];
+  return { name: `${e.kind.name} ${e.size === 1 ? 'einfach' : `${e.size}-fach`}`, note: e.size > 1 ? `= ${e.n * e.size} ${u[1]}` : '' };
+}
+const breakdown = (c) =>
+  c.list
+    .map((e) => {
+      const g = groupLabel(e);
+      return `${e.n}× ${g.name}${e.combo ? ` (${g.note})` : ''}`;
+    })
+    .join(', ');
 const TOTALS = [
   { key: 'sockets', icon: 'socket', one: 'Steckdose', many: 'Steckdosen' },
   { key: 'switches', icon: 'switch', one: 'Schalter', many: 'Schalter' },
@@ -2980,7 +2993,7 @@ function RoomFixtures({ floor, room, filter = 'alle', compact = false }) {
   const c = roomFixtureCounts(floor, room, filter);
   if (compact)
     return c.n ? (
-      <span className="room-fx-chips" title={`Anschlüsse (${FILTER_LABEL[filter] || FILTER_LABEL.alle}): ${totalText(c.tot)}`}>
+      <span className="room-fx-chips" title={`Anschlüsse (${FILTER_LABEL[filter] || FILTER_LABEL.alle}): ${totalText(c.tot)} – ${breakdown(c)}`}>
         {TOTALS.filter((x) => c.tot[x.key]).map((x) => (
           <span key={x.key} className="room-fx-chip">
             <Icon name={x.icon} size={13} />
@@ -2995,25 +3008,21 @@ function RoomFixtures({ floor, room, filter = 'alle', compact = false }) {
       {c.n ? (
         <>
           <ul className="legend-list">
-            {c.list.map((e) => (
-              <li key={e.kind.key}>
-                <span style={{ color: e.kind.color, display: 'inline-flex' }}>
-                  <Icon name={e.kind.icon} size={14} />
-                </span>
-                <span>
-                  {e.kind.name}
-                  {e.kind.combo ? (
-                    <small className="muted">
-                      {' '}
-                      · {e.sw} Schalter, {e.so} Steckdose{e.so === 1 ? '' : 'n'}
-                    </small>
-                  ) : e.gangs > e.n ? (
-                    <small className="muted"> · in {e.n} Dose{e.n === 1 ? '' : 'n'}</small>
-                  ) : null}
-                </span>
-                <b>{e.kind.combo ? e.n : e.gangs}</b>
-              </li>
-            ))}
+            {c.list.map((e) => {
+              const g = groupLabel(e);
+              return (
+                <li key={e.key}>
+                  <span style={{ color: e.kind.color, display: 'inline-flex' }}>
+                    <Icon name={e.kind.icon} size={14} />
+                  </span>
+                  <span>
+                    {g.name}
+                    {g.note ? <small className="muted"> · {g.note}</small> : null}
+                  </span>
+                  <b>{e.n}×</b>
+                </li>
+              );
+            })}
           </ul>
           <p className="small room-fx-total">
             <b>Gesamt:</b> {totalText(c.tot)}

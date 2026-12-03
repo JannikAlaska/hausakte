@@ -5,7 +5,7 @@ import { roomDims } from '../focus.js';
 import { furnSize, furnName } from '../furniture.js';
 import { roomOfPoint } from '../planops.js';
 import { updateDoc } from '../store.js';
-import { useUI, setUI, openDrawer, go, showFloor, hideWall, setHiddenWalls, toast, setShowPeople, setHudCompact } from './state.js';
+import { useUI, setUI, openDrawer, go, showFloor, hideWall, setHiddenWalls, toast, setHudCompact } from './state.js';
 import { portfolio, sortFloors, floorStats, componentWear, isDone, roomArea, buildingStats, liveProjects } from '../metrics.js';
 import { projectKind, status as statusOf, roomType } from '../catalog.js';
 import { ROOF_TYPES } from '../roof.js';
@@ -114,7 +114,7 @@ export function SceneToolbar({ sceneRef, data }) {
         <IconBtn className="tb-opt" icon="rotR" label="Nach rechts drehen" onClick={() => s()?.rotate(45)} />
         <IconBtn icon="home" label="Ansicht zurücksetzen" onClick={() => { setUI({ mode: 'all', floorId: null }); s()?.resetView(); }} />
         <span className="tb-sep" />
-        <IconBtn icon="eye" label="Ansicht: Dach, Möbel, Leitungen, Bewohner …" active={menu} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} />
+        <IconBtn icon="eye" label="Ansicht: Dach, Möbel, Leitungen, Beschriftung …" active={menu} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} />
       </div>
       {menu ? <ViewMenu data={data} onClose={() => setMenu(false)} /> : null}
     </>
@@ -150,7 +150,6 @@ function ViewMenu({ data, onClose }) {
     { key: 'furn', icon: 'sofa', label: 'Möbel', on: ui.showFurniture !== false, sub: furnCount ? `${furnCount} ${furnCount === 1 ? 'Möbelstück' : 'Möbelstücke'}` : 'im Grundriss einrichten', set: (v) => setUI({ showFurniture: v }) },
     { key: 'lines', icon: 'pipe', label: 'Leitungen & Anschlüsse', on: ui.showLines === true, sub: lineCount + pointCount ? `Röntgenblick · ${[lineCount ? `${lineCount} Leitungen` : '', pointCount ? `${pointCount} Anschlüsse` : ''].filter(Boolean).join(' · ')}` : 'im Grundriss einzeichnen', set: (v) => setUI({ showLines: v }) },
     ...(spotCount ? [{ key: 'photos', icon: 'camera', label: 'Fotos', on: ui.showPhotos !== false, sub: `${spotCount} Fotopunkt${spotCount === 1 ? '' : 'e'} · in der Etagen-Ansicht`, set: (v) => setUI({ showPhotos: v }) }] : []),
-    { key: 'people', icon: 'people', label: 'Bewohner', on: ui.showPeople !== false, sub: '2 laufen durchs Haus', set: (v) => setShowPeople(v) },
     { key: 'labels', icon: 'tag', label: 'Beschriftung', on: !!ui.showLabels, sub: 'Räume, Projekte, Nachbarn', set: (v) => setUI({ showLabels: v }) },
     { key: 'sun', icon: 'sun', label: 'Sonnenstand & Schatten', on: !!ui.sunOn, sub: 'Tag und Uhrzeit wählen', set: (v) => setUI({ sunOn: v }) },
   ];
