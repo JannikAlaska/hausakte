@@ -4,7 +4,7 @@ import { Icon } from './icons.jsx';
 import { Btn, IconBtn, Field, Seg, Toggle, DateInput } from './common.jsx';
 import { toast } from './state.js';
 import { useExportSave, ExportResult } from './exportsave.jsx';
-import { ganttPages, ganttPdf, ganttSpan } from '../ganttplan.js';
+import { ganttPages, ganttPdf, ganttSpan, ganttSort } from '../ganttplan.js';
 import { drawToBlob } from '../drawimg.js';
 import { isIOS } from '../download.js';
 import { liveProjects } from '../metrics.js';
@@ -20,7 +20,7 @@ const plusMonths = (iso, n) => {
 };
 
 export function GanttExportDialog({ data, onClose }) {
-  const all = liveProjects(data.projects).sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : 1));
+  const all = ganttSort(liveProjects(data.projects), data.house);
   const [picked, setPicked] = useState(() => new Set(all.map((p) => p.id)));
   const [range, setRange] = useState('alle');
   const today = todayISO();

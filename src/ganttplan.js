@@ -55,6 +55,20 @@ export function ganttSpan(projects) {
   return { from: firstOfMonth(dates[0]), to: addDays(nextMonth(dates[dates.length - 1]), -1) };
 }
 
+// Order of the rows: by start date, or the order dragged into place in the schedule (house.ganttOrder,
+// active while house.ganttSort is 'manual'); projects not in that list follow at the end, by start.
+const byStart = (a, b) => ((a.start || '9') < (b.start || '9') ? -1 : (a.start || '9') > (b.start || '9') ? 1 : String(a.title).localeCompare(String(b.title), 'de'));
+export function ganttSort(list, house) {
+  const order = house?.ganttSort === 'manual' && Array.isArray(house.ganttOrder) ? house.ganttOrder : null;
+  if (!order) return [...list].sort(byStart);
+  const idx = new Map(order.map((id, i) => [id, i]));
+  return [...list].sort((a, b) => {
+    const ia = idx.has(a.id) ? idx.get(a.id) : Infinity,
+      ib = idx.has(b.id) ? idx.get(b.id) : Infinity;
+    return ia !== ib ? ia - ib : byStart(a, b);
+  });
+}
+
 // projects that show in the period: their bar or one of their milestones lies in it
 const inPeriod = (p, from, to, withMs) => (p.start && p.end && p.start <= to && p.end >= from) || (withMs && (p.milestones || []).some((m) => isISO(m.date) && m.date >= from && m.date <= to));
 
@@ -64,9 +78,8 @@ export function ganttPages(data, { projectIds, from, to, milestones = true, deps
   const big = paper === 'A3';
   const all = Object.values(data.projects || {});
   const chosen = all.filter((p) => !projectIds || projectIds.includes(p.id));
-  const shown = chosen
-    .filter((p) => inPeriod(p, from, to, milestones))
-    .sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : (a.start || '9') > (b.start || '9') ? 1 : String(a.title).localeCompare(String(b.title), 'de')));
+  // same order as on screen
+  const shown = ganttSort(chosen.filter((p) => inPeriod(p, from, to, milestones)), data.house);
   const outside = chosen.length - shown.length;
   const M = 26;
   const headH = 44;

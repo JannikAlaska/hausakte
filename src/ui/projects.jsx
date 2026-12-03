@@ -12,6 +12,7 @@ import { AiVerdict } from './econ.jsx';
 import { Btn, IconBtn, Field, TextInput, NumInput, Select, DateInput, Pill, Section, Drawer, Sheet, Empty, ConfirmBtn, Seg, ArchiveSection, useEmptyAtOpen, MoreFields, AutoText, DateChip, SelectChip } from './common.jsx';
 import { LinkedWith } from './links.jsx';
 import { GanttExportDialog } from './ganttexport.jsx';
+import { ganttSort } from '../ganttplan.js';
 import { DecisionList, NewDecisionButton } from './decisions.jsx';
 import { decisions, decOf } from '../decisions.js';
 import { AiRunner, useAiAvailable, AiUnavailable } from './ai-ui.jsx';
@@ -196,10 +197,40 @@ function Gantt({ data }) {
   const [zoom, setZoom] = useState(() => (typeof window !== 'undefined' && window.innerWidth <= 760 ? 'quartal' : 'monat'));
   const [drag, setDrag] = useState(null);
   const [exportOpen, setExportOpen] = useState(false);
+  // a row being dragged by its grip: { id, y0, from, to }
+  const [rowDrag, setRowDrag] = useState(null);
   const wrapRef = useRef(null);
   const ppd = ZOOMS[zoom];
   const today = todayISO();
-  const projects = liveProjects(data.projects).sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : 1));
+  const manual = data.house?.ganttSort === 'manual';
+  const sorted = ganttSort(liveProjects(data.projects), data.house);
+  // while a row is dragged, the others make room live
+  const projects = rowDrag && rowDrag.to !== rowDrag.from ? (() => {
+    const list = sorted.filter((p) => p.id !== rowDrag.id);
+    list.splice(rowDrag.to, 0, sorted[rowDrag.from]);
+    return list;
+  })() : sorted;
+  const saveOrder = (list) => {
+    const ids = list.map((p) => p.id);
+    // ids of projects not shown (deactivated) keep their place at the end
+    const rest = (data.house?.ganttOrder || []).filter((id) => !ids.includes(id));
+    updateHouse((h) => ({ ...h, ganttSort: 'manual', ganttOrder: [...ids, ...rest] }), 0);
+  };
+  const moveRow = (id, by) => {
+    const i = sorted.findIndex((p) => p.id === id);
+    const j = Math.max(0, Math.min(sorted.length - 1, i + by));
+    if (i < 0 || i === j) return;
+    const list = sorted.filter((p) => p.id !== id);
+    list.splice(j, 0, sorted[i]);
+    saveOrder(list);
+  };
+  const onGripDown = (e, p) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const i = sorted.findIndex((x) => x.id === p.id);
+    setRowDrag({ id: p.id, y0: e.clientY, from: i, to: i });
+  };
   const hidden = Object.values(data.projects).filter((p) => p.archived).length;
   const dates = projects.flatMap((p) => [p.start, p.end, ...(p.milestones || []).map((m) => m.date), ...(p.funding || []).map((f) => f.deadline)]).filter(isISO);
   dates.push(today);
@@ -239,11 +270,24 @@ function Gantt({ data }) {
     setDrag({ id: p.id, mode, x0: e.clientX, delta: 0, moved: false });
   };
   const onMove = (e) => {
+    if (rowDrag) {
+      const to = Math.max(0, Math.min(sorted.length - 1, rowDrag.from + Math.round((e.clientY - rowDrag.y0) / ROW)));
+      if (to !== rowDrag.to) setRowDrag({ ...rowDrag, to });
+      return;
+    }
     if (!drag) return;
     const delta = Math.round((e.clientX - drag.x0) / ppd);
     if (delta !== drag.delta) setDrag({ ...drag, delta, moved: true });
   };
   const onUp = () => {
+    if (rowDrag) {
+      if (rowDrag.to !== rowDrag.from) {
+        saveOrder(projects);
+        toast('Reihenfolge gespeichert – gilt auch für den Export');
+      }
+      setRowDrag(null);
+      return;
+    }
     if (!drag) return;
     const p = data.projects[drag.id];
     if (drag.moved && drag.delta) {
@@ -302,11 +346,16 @@ function Gantt({ data }) {
         />
         <IconBtn icon="download" label="Zeitplan exportieren (PDF oder JPEG)" onClick={() => setExportOpen(true)} />
         {exportOpen ? <GanttExportDialog data={data} onClose={() => setExportOpen(false)} /> : null}
+        {manual ? (
+          <button type="button" className="link small" onClick={() => { updateHouse((h) => ({ ...h, ganttSort: null }), 0); toast('Wieder nach Start sortiert'); }} title="Die eigene Reihenfolge verwerfen">
+            Nach Start sortieren
+          </button>
+        ) : null}
         <span className="small muted">
-          Balken ziehen verschiebt das Projekt, Ränder ändern Start und Ende.{hidden ? ` ${hidden} deaktivierte${hidden > 1 ? '' : 's'} Projekt${hidden > 1 ? 'e' : ''} unter „Liste“.` : ''}
+          Balken ziehen verschiebt das Projekt, Ränder ändern Start und Ende, die Punkte vor dem Namen die Reihenfolge.{hidden ? ` ${hidden} deaktivierte${hidden > 1 ? '' : 's'} Projekt${hidden > 1 ? 'e' : ''} unter „Liste“.` : ''}
         </span>
       </div>
-      <div className="gantt-wrap" ref={wrapRef} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => setDrag(null)}>
+      <div className={`gantt-wrap ${rowDrag ? 'is-sorting' : ''}`} ref={wrapRef} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { setDrag(null); setRowDrag(null); }}>
         {/* the name column is 190 px wide, 120 px on phones (--gname); everything right of it starts there */}
         <div className="gantt" style={{ width: `calc(var(--gname) + ${W}px)` }}>
           <div className="g-head">
@@ -329,12 +378,29 @@ function Gantt({ data }) {
               const t = tone(p, today);
               const conflict = projectIssues(p, view).some((i) => i.kind === 'dependency' && i.level === 'warn');
               return (
-                <div className="g-row" key={p.id}>
-                  <button className="g-name" onClick={() => openDrawer({ type: 'project', id: p.id })} title={p.hints?.trim() ? `Hinweise: ${p.hints}` : p.title}>
-                    <Icon name={projectKind(p.kind).icon} size={16} />
-                    <b>{p.title}</b>
-                    {p.hints?.trim() ? <Icon name="info" size={13} className="g-hint" /> : null}
-                  </button>
+                <div className={`g-row ${rowDrag?.id === p.id ? 'is-dragged' : ''}`} key={p.id}>
+                  <div className="g-name">
+                    <button
+                      type="button"
+                      className="g-grip"
+                      aria-label={`„${p.title}“ verschieben (ziehen oder Pfeiltasten)`}
+                      title="Ziehen ändert die Reihenfolge"
+                      onPointerDown={(e) => onGripDown(e, p)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          moveRow(p.id, e.key === 'ArrowUp' ? -1 : 1);
+                        }
+                      }}
+                    >
+                      <Icon name="grip" size={14} stroke={2.6} />
+                    </button>
+                    <button type="button" className="g-name-btn" onClick={() => openDrawer({ type: 'project', id: p.id })} title={p.hints?.trim() ? `Hinweise: ${p.hints}` : p.title}>
+                      <Icon name={projectKind(p.kind).icon} size={16} />
+                      <b>{p.title}</b>
+                      {p.hints?.trim() ? <Icon name="info" size={13} className="g-hint" /> : null}
+                    </button>
+                  </div>
                   <div className="g-track" style={{ width: W }}>
                     {months.map((mo) => (
                       <span key={mo.iso} className="g-grid" style={{ left: X(mo.iso) }} />

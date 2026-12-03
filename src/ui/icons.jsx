@@ -12,6 +12,7 @@ export const ICON_PATHS = {
   flip: 'M12 3v18M9 7 4 12l5 5zM15 7l5 5-5 5z',
   tasks: 'M4 6h3M4 12h3M4 18h3M10 6h10M10 12h10M10 18h10',
   gantt: 'M3 5h8M6 10h10M9 15h9M5 20h6',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   bolt: 'M13 2 4.5 13.5H11L10 22l8.5-11.5H12z',
   pipe: 'M3 7h8a3 3 0 0 1 3 3v4a3 3 0 0 0 3 3h4M3 4v6M21 14v6',
   mic: 'M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7',
