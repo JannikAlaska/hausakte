@@ -132,33 +132,93 @@ export const liveProjects = (projects) => Object.values(projects || {}).filter((
 export const isActive = (p) => ['planung', 'angebote', 'beauftragt', 'umsetzung'].includes(p.status);
 
 // ---------- dependencies between projects and milestones ----------
-// A reference is a project id (after its end) or "projectId#milestoneId" (after that milestone).
+// A reference sits in the dependsOn list of the waiting project (or milestone):
+//   "projectId"        starts after the END of that project            (FS: finish → start; all older entries)
+//   "projectId:SS"     starts after the START of that project          (SS: start → start)
+//   "projectId:FF"     ends after the END of that project              (FF: finish → finish)
+//   "projectId#msId"   after that milestone
+// Each link is stored once, at the waiting project; the other project shows the counterpart
+// ("endet vor Anfang", "beginnt vor Anfang", "endet vor Ende").
 export const msRef = (pid, mid) => `${pid}#${mid}`;
+export const DEP_KINDS = ['FS', 'SS', 'FF'];
+export const depRef = (pid, type = 'FS') => (type === 'FS' ? pid : `${pid}:${type}`);
 export function parseRef(ref) {
-  const s = String(ref || '');
+  let s = String(ref || '');
+  let type = 'FS';
+  const c = s.lastIndexOf(':');
+  if (c > 0 && DEP_KINDS.includes(s.slice(c + 1))) {
+    type = s.slice(c + 1);
+    s = s.slice(0, c);
+  }
   const i = s.indexOf('#');
-  return i < 0 ? { pid: s, mid: null } : { pid: s.slice(0, i), mid: s.slice(i + 1) };
+  return i < 0 ? { pid: s, mid: null, type, base: s } : { pid: s.slice(0, i), mid: s.slice(i + 1), type: 'MS', base: s };
 }
+// the project (or milestone) a reference points to, without its type: "p-1:SS" -> "p-1"
+export const refBase = (ref) => parseRef(ref).base;
+export const refPid = (ref) => parseRef(ref).pid;
+// date that counts for the waiting side: the other project's start (SS) or end (FS, FF), or the milestone date;
+// own: which date of the waiting project is bound ('start', or 'end' for FF)
 export function resolveRef(byId, ref) {
-  const { pid, mid } = parseRef(ref);
+  const { pid, mid, type } = parseRef(ref);
   const p = byId[pid];
   if (!p) return null;
-  if (!mid) return { ref, kind: 'project', project: p, title: p.title, date: p.end || null, done: isDone(p) };
+  if (!mid)
+    return {
+      ref, kind: 'project', type, own: type === 'FF' ? 'end' : 'start', project: p, title: p.title,
+      date: (type === 'SS' ? p.start : p.end) || null,
+      done: type === 'SS' ? isDone(p) || p.status === 'umsetzung' : isDone(p),
+    };
   const m = (p.milestones || []).find((x) => x.id === mid);
   if (!m) return null;
-  return { ref, kind: 'milestone', project: p, milestone: m, title: m.title, date: m.date || null, done: !!m.done };
+  return { ref, kind: 'milestone', type: 'MS', own: 'start', project: p, milestone: m, title: m.title, date: m.date || null, done: !!m.done };
+}
+
+// The six ways two projects can hang together, seen from one of them: the waiting side (succ) or the one
+// that sets the date (pred). The first four are the ones offered when adding a dependency.
+export const DEP_MODES = {
+  nachEnde: { label: 'beginnt nach Ende von', short: 'nach Ende', type: 'FS', succ: true },
+  nachAnfang: { label: 'beginnt nach Anfang von', short: 'nach Anfang', type: 'SS', succ: true },
+  vorAnfang: { label: 'endet vor Anfang von', short: 'vor Anfang', type: 'FS', succ: false },
+  vorEnde: { label: 'endet vor Ende von', short: 'vor Ende', type: 'FF', succ: false },
+  beginntVorAnfang: { label: 'beginnt vor Anfang von', short: 'beginnt vor Anfang', type: 'SS', succ: false },
+  endetNachEnde: { label: 'endet nach Ende von', short: 'endet nach Ende', type: 'FF', succ: true },
+};
+export const modeOf = (type, succ) => Object.keys(DEP_MODES).find((k) => DEP_MODES[k].type === type && DEP_MODES[k].succ === succ) || 'nachEnde';
+
+// All project-to-project links of p, from p's point of view: its own entries (p waits) and the entries of
+// other projects that wait for p. [{ other, mode, type, succ, holder, ref }]
+export function projectLinks(p, projects) {
+  const list = Array.isArray(projects) ? projects : Object.values(projects || {});
+  const byId = Object.fromEntries(list.map((x) => [x.id, x]));
+  const out = [];
+  for (const ref of p.dependsOn || []) {
+    const r = parseRef(ref);
+    if (r.mid || !byId[r.pid] || r.pid === p.id) continue;
+    out.push({ other: byId[r.pid], type: r.type, succ: true, mode: modeOf(r.type, true), holder: p.id, ref });
+  }
+  for (const q of list) {
+    if (q.id === p.id) continue;
+    for (const ref of q.dependsOn || []) {
+      const r = parseRef(ref);
+      if (r.mid || r.pid !== p.id) continue;
+      out.push({ other: q, type: r.type, succ: false, mode: modeOf(r.type, false), holder: q.id, ref });
+    }
+  }
+  return out;
 }
 export const refLabel = (r) => (r.kind === 'milestone' ? `Meilenstein „${r.title}“ (${r.project.title})` : `„${r.title}“`);
 const depsOf = (byId, ref) => {
   const r = resolveRef(byId, ref);
-  return (r ? (r.kind === 'milestone' ? r.milestone.dependsOn : r.project.dependsOn) : null) || [];
+  return ((r ? (r.kind === 'milestone' ? r.milestone.dependsOn : r.project.dependsOn) : null) || []).map(refBase);
 };
-// all nodes that wait for ref (directly)
+// all nodes that wait for ref (directly), whatever the kind of link
 export function dependentsOf(projects, ref) {
   const out = [];
+  const hit = (list) => (list || []).find((r) => refBase(r) === ref);
   for (const p of projects) {
-    if ((p.dependsOn || []).includes(ref)) out.push({ kind: 'project', project: p, ref: p.id, title: p.title });
-    for (const m of p.milestones || []) if ((m.dependsOn || []).includes(ref)) out.push({ kind: 'milestone', project: p, milestone: m, ref: msRef(p.id, m.id), title: m.title });
+    const h = hit(p.dependsOn);
+    if (h) out.push({ kind: 'project', project: p, ref: p.id, title: p.title, type: parseRef(h).type });
+    for (const m of p.milestones || []) if (hit(m.dependsOn)) out.push({ kind: 'milestone', project: p, milestone: m, ref: msRef(p.id, m.id), title: m.title });
   }
   return out;
 }
@@ -169,9 +229,25 @@ export function projectIssues(p, all, today = todayISO()) {
   const byId = Object.fromEntries(all.map((x) => [x.id, x]));
   for (const ref of p.dependsOn || []) {
     const d = resolveRef(byId, ref);
-    if (!d || d.project.archived || !d.date || !p.start || p.start >= d.date) continue;
-    if (!d.done) issues.push({ kind: 'dependency', level: 'warn', text: d.kind === 'milestone' ? `Startet vor Meilenstein „${d.title}“ von „${d.project.title}“ (${dmy(d.date)})` : `Startet vor Ende von „${d.title}“ (${dmy(d.date)})`, depId: ref });
-    else if (d.kind === 'project') issues.push({ kind: 'dependency', level: 'info', text: `Überschneidet sich mit „${d.title}“`, depId: ref });
+    const own = d?.own === 'end' ? p.end : p.start;
+    if (!d || d.project.archived || !d.date || !own || own >= d.date) continue;
+    const what =
+      d.kind === 'milestone' ? `Startet vor Meilenstein „${d.title}“ von „${d.project.title}“` : d.type === 'SS' ? `Startet vor dem Anfang von „${d.title}“` : d.type === 'FF' ? `Endet vor dem Ende von „${d.title}“` : `Startet vor Ende von „${d.title}“`;
+    if (!d.done) issues.push({ kind: 'dependency', level: 'warn', text: `${what} (${dmy(d.date)})`, depId: ref });
+    else if (d.kind === 'project' && d.type === 'FS') issues.push({ kind: 'dependency', level: 'info', text: `Überschneidet sich mit „${d.title}“`, depId: ref });
+  }
+  // the counterpart: projects that wait for p and would start (or end) too early because of p's dates
+  for (const q of all) {
+    if (q.id === p.id || q.archived || p.archived) continue;
+    for (const ref of q.dependsOn || []) {
+      const r = parseRef(ref);
+      if (r.mid || r.pid !== p.id) continue;
+      const mine = r.type === 'SS' ? p.start : p.end;
+      const theirs = r.type === 'FF' ? q.end : q.start;
+      if (!mine || !theirs || theirs >= mine || isDone(p)) continue;
+      const text = r.type === 'SS' ? `Beginnt nach dem Anfang von „${q.title}“ – soll vorher beginnen` : r.type === 'FF' ? `Endet nach dem Ende von „${q.title}“ – soll vorher fertig sein` : `Endet nach dem Anfang von „${q.title}“ – soll vorher fertig sein`;
+      issues.push({ kind: 'dependency', level: 'info', text, depId: q.id, counterpart: true });
+    }
   }
   for (const m of p.milestones || []) {
     for (const ref of m.dependsOn || []) {

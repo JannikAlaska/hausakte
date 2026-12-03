@@ -9,7 +9,7 @@ import { fileUrl } from '../store.js';
 import { findSpot } from '../photos.js';
 import { contactLinks, contactTitle, projectContacts } from '../contacts.js';
 import { invOf, invTotal } from '../invoices.js';
-import { componentWear } from '../metrics.js';
+import { componentWear, refPid } from '../metrics.js';
 import { projectKind, status as statusOf } from '../catalog.js';
 import { fmtDate, fmtEuro, todayISO, isISO } from '../util.js';
 
@@ -73,7 +73,7 @@ export function linksOf(data, ref) {
     L.invoices = own.filter((d) => d.type === 'rechnung');
     L.photos = own.filter((d) => d.type === 'foto');
     L.documents = own.filter((d) => !DOC_SKIP.has(d.type) || d.type === 'antrag' || d.type === 'entscheidung');
-    L.projects = uniq([...(p.dependsOn || []).map((r) => data.projects?.[String(r).split('#')[0]]), ...projects.filter((x) => (x.dependsOn || []).some((r) => String(r).split('#')[0] === p.id))]).filter((x) => x.id !== p.id);
+    L.projects = uniq([...(p.dependsOn || []).map((r) => data.projects?.[refPid(r)]), ...projects.filter((x) => (x.dependsOn || []).some((r) => refPid(r) === p.id))]).filter((x) => x.id !== p.id);
     L.dates = projectDates(p, today);
     for (const d of L.invoices) if (invOf(d).due && invOf(d).status !== 'bezahlt') L.dates.push({ date: invOf(d).due, label: `Zahlung: ${d.name}` });
   } else if (ref.type === 'contact') {

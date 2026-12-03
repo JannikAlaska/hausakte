@@ -17,8 +17,8 @@ import { AiRunner, useAiAvailable, AiUnavailable } from './ai-ui.jsx';
 import { useUI, setUI, openDrawer, closeDrawer, toast, go } from './state.js';
 import { DocList, UploadButton } from './documents.jsx';
 import { PROJECT_KINDS, projectKind, STATUS, status as statusOf, CONSTRAINT_KINDS, FUNDING_TYPES, FUNDING_STATUS, gewerk } from '../catalog.js';
-import { projectCost, projectIssues, projectProgress, createsCycle, isDone, costValue, resolveRef, dependentsOf, msRef, liveProjects } from '../metrics.js';
-import { createProject, patchProject, deleteProject, archiveProject, addFunding, addCost, addConstraint, addMilestone, deleteMilestone, alignMilestone, alignToDependencies } from '../actions.js';
+import { projectCost, projectIssues, projectProgress, createsCycle, isDone, costValue, resolveRef, dependentsOf, msRef, liveProjects, parseRef, projectLinks, DEP_MODES } from '../metrics.js';
+import { createProject, patchProject, deleteProject, archiveProject, addFunding, addCost, addConstraint, addMilestone, deleteMilestone, alignMilestone, alignToDependencies, setProjectLink, removeProjectLink } from '../actions.js';
 import { aiFunding, aiTiming, aiCosts, aiRisks, aiRoadmap } from '../ai.js';
 import { updateHouse } from '../store.js';
 import { uid, fmtEuro, fmtDate, fmtDayMonth, fmtMonth, todayISO, addDays, diffDays, parseISO, toISO, isISO, MONTHS, fmtNum, safeUrl } from '../util.js';
@@ -256,24 +256,33 @@ function Gantt({ data }) {
     if (wrapRef.current) wrapRef.current.scrollLeft = Math.max(0, X(today) - 140);
   }, [zoom]);
 
-  // dependency arrows: from the end of a project (or a milestone) to the start of a project (or a milestone)
+  // dependency arrows: from the point of the other project that counts (its end, or its start for
+  // "nach Anfang") or a milestone, to the bound point of the waiting project (its start, or its end for "Ende → Ende")
   const arrows = [];
-  const srcPos = (d) => (d.kind === 'milestone' ? (isISO(d.date) ? { x: X(d.date) + 6, row: rowIndex[d.project.id] } : null) : d.project.end ? { x: X(d.project.end) + ppd, row: rowIndex[d.project.id] } : null);
-  const addArrow = (refs, x2, row2, key) => {
+  const srcPos = (d) => {
+    if (d.kind === 'milestone') return isISO(d.date) ? { x: X(d.date) + 6, row: rowIndex[d.project.id] } : null;
+    if (d.type === 'SS') return d.project.start ? { x: X(d.project.start), row: rowIndex[d.project.id] } : null;
+    return d.project.end ? { x: X(d.project.end) + ppd, row: rowIndex[d.project.id] } : null;
+  };
+  const addArrow = (refs, own, row2, key) => {
     for (const ref of refs || []) {
       const d = resolveRef(byId, ref);
       const a = d && srcPos(d);
       if (!a || a.row == null) continue;
+      const t = own(d);
+      if (!t) continue;
+      const { x: x2, date } = t;
       const y1 = a.row * ROW + ROW / 2,
         y2 = row2 * ROW + ROW / 2;
-      const bad = !d.done && d.date && d.date > (key.date || '');
-      const mx = Math.max(a.x + 8, Math.min(x2 - 8, a.x + 14));
-      arrows.push({ key: ref + key.id, d: y1 === y2 ? `M${a.x},${y1} H${x2 - 4}` : `M${a.x},${y1} H${mx} V${y2} H${x2 - 4}`, bad });
+      const bad = !d.done && d.date && d.date > (date || '');
+      const back = x2 < a.x + 4;
+      const mx = back ? a.x + 10 : Math.max(a.x + 8, Math.min(x2 - 8, a.x + 14));
+      arrows.push({ key: ref + key.id, d: y1 === y2 && !back ? `M${a.x},${y1} H${x2 - 4}` : `M${a.x},${y1} H${mx} V${y2} H${x2 + (back ? 4 : -4)}`, bad });
     }
   };
   view.forEach((p) => {
-    if (p.start) addArrow(p.dependsOn, X(p.start), rowIndex[p.id], { id: p.id, date: p.start });
-    for (const m of p.milestones || []) if (isISO(m.date) && !m.done) addArrow(m.dependsOn, X(m.date) - 6, rowIndex[p.id], { id: m.id, date: m.date });
+    addArrow(p.dependsOn, (d) => (d.own === 'end' ? (p.end ? { x: X(p.end) + ppd, date: p.end } : null) : p.start ? { x: X(p.start), date: p.start } : null), rowIndex[p.id], { id: p.id });
+    for (const m of p.milestones || []) if (isISO(m.date) && !m.done) addArrow(m.dependsOn, () => ({ x: X(m.date) - 6, date: m.date }), rowIndex[p.id], { id: m.id });
   });
 
   return (
@@ -862,7 +871,7 @@ function Milestones({ p, set, data, noLabel }) {
 }
 
 // Chosen dependencies as chips plus a picker for projects and milestones of all projects.
-function DepEditor({ data, refs, self, ownDate, onChange, label }) {
+function DepEditor({ data, refs, self, ownDate, onChange, label, milestonesOnly = false }) {
   const all = liveProjects(data.projects).sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : 1));
   const resolved = refs.map((r) => resolveRef(data.projects, r)).filter(Boolean);
   const add = (ref) => {
@@ -874,7 +883,7 @@ function DepEditor({ data, refs, self, ownDate, onChange, label }) {
     .map((x) => {
       const opts = [];
       // a project cannot wait for its own milestones, a milestone not for its own project
-      if (!(self.kind === 'project' && x.id === self.pid) && !(self.kind === 'milestone' && x.id === self.pid)) {
+      if (!milestonesOnly && !(self.kind === 'project' && x.id === self.pid) && !(self.kind === 'milestone' && x.id === self.pid)) {
         if (!refs.includes(x.id)) opts.push({ value: x.id, label: `Ende des Projekts${x.end ? ` (${fmtDate(x.end)})` : ''}` });
       }
       if (!(self.kind === 'project' && x.id === self.pid))
@@ -905,7 +914,7 @@ function DepEditor({ data, refs, self, ownDate, onChange, label }) {
         })}
         {groups.length ? (
           <select className="input select dep-select" value="" onChange={(e) => add(e.target.value)} aria-label="Abhängigkeit hinzufügen">
-            <option value="">+ Projekt oder Meilenstein</option>
+            <option value="">{milestonesOnly ? '+ Meilenstein' : '+ Projekt oder Meilenstein'}</option>
             {groups.map((g) => (
               <optgroup key={g.p.id} label={g.p.title}>
                 {g.opts.map((o) => (
@@ -922,33 +931,114 @@ function DepEditor({ data, refs, self, ownDate, onChange, label }) {
   );
 }
 
+// Links to other projects, from this project's point of view (the counterpart shows up in the other project
+// by itself), plus waiting for milestones.
+const MODE_PRIMARY = ['nachEnde', 'nachAnfang', 'vorAnfang', 'vorEnde'];
+function linkBroken(l, p) {
+  const [succ, pred] = l.succ ? [p, l.other] : [l.other, p];
+  if (pred.archived || isDone(pred)) return null;
+  const mine = l.type === 'SS' ? pred.start : pred.end;
+  const theirs = l.type === 'FF' ? succ.end : succ.start;
+  if (!mine || !theirs || theirs >= mine) return null;
+  return l.type === 'SS' ? `„${succ.title}“ beginnt vor „${pred.title}“` : l.type === 'FF' ? `„${succ.title}“ endet vor „${pred.title}“` : `„${succ.title}“ beginnt, bevor „${pred.title}“ fertig ist`;
+}
+
 function Dependencies({ p, data, set }) {
   const all = Object.values(data.projects);
-  const waiting = [...dependentsOf(all, p.id), ...(p.milestones || []).flatMap((m) => dependentsOf(all, msRef(p.id, m.id)).map((x) => ({ ...x, on: m })))].filter((x) => x.project.id !== p.id || x.kind === 'milestone');
+  const links = projectLinks(p, all).sort((a, b) => ((a.other.start || '9') < (b.other.start || '9') ? -1 : 1));
+  const linked = new Set(links.map((l) => l.other.id));
+  const candidates = liveProjects(data.projects)
+    .filter((x) => x.id !== p.id && !linked.has(x.id))
+    .sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : 1));
+  const [other, setOther] = useState('');
+  const [mode, setMode] = useState('nachEnde');
+  const apply = (otherId, m) => {
+    const r = setProjectLink(p.id, otherId, m);
+    if (r !== true) toast(r, 'warn', 6000);
+    return r === true;
+  };
+  const msRefs = (p.dependsOn || []).filter((r) => parseRef(r).mid);
+  const waitingMs = (p.milestones || []).flatMap((m) => dependentsOf(all, msRef(p.id, m.id)).map((x) => ({ ...x, on: m }))).filter((x) => x.project.id !== p.id || x.kind === 'milestone');
+  const waitingOnProject = dependentsOf(all, p.id).filter((x) => x.kind === 'milestone');
+  const own = (p.dependsOn || []).length;
   if (all.length < 2 && !(p.milestones || []).length) return <p className="small muted">Lege weitere Projekte oder Meilensteine an, um Abhängigkeiten festzulegen.</p>;
   return (
     <>
-      <DepEditor data={data} refs={p.dependsOn || []} self={{ ref: p.id, pid: p.id, kind: 'project' }} ownDate={p.start} label="Startet erst nach" onChange={(next) => set({ dependsOn: next })} />
-      {(p.dependsOn || []).length ? (
-        <div>
-          <Btn small icon="calendar" onClick={() => alignToDependencies(p.id) && toast('Start auf das Ende der Vorgänger gelegt')}>
-            Start nach Vorgängern ausrichten
+      {links.length ? (
+        <ul className="dep-links">
+          {links.map((l) => {
+            const broken = linkBroken(l, p);
+            const opts = [...MODE_PRIMARY, ...(MODE_PRIMARY.includes(l.mode) ? [] : [l.mode])];
+            return (
+              <li key={l.other.id + l.ref} className={broken ? 'is-warn' : ''}>
+                <span className="dep-self">Dieses Projekt</span>
+                <select className="input select dep-mode" value={l.mode} onChange={(e) => apply(l.other.id, e.target.value) && toast('Abhängigkeit geändert')} aria-label={`Beziehung zu „${l.other.title}“`}>
+                  {opts.map((k) => (
+                    <option key={k} value={k}>
+                      {DEP_MODES[k].label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="link dep-other" onClick={() => openDrawer({ type: 'project', id: l.other.id })}>
+                  {l.other.title}
+                  {l.other.archived ? ' (deaktiviert)' : ''}
+                </button>
+                {broken ? (
+                  <span className="dep-warn" title={broken}>
+                    <Icon name="alert" size={14} />
+                  </span>
+                ) : null}
+                <IconBtn icon="x" size={14} label={`Abhängigkeit zu „${l.other.title}“ entfernen`} onClick={() => { removeProjectLink(p.id, l.other.id); toast('Abhängigkeit entfernt'); }} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {candidates.length ? (
+        <div className="dep-add">
+          <span className="dep-self">Dieses Projekt</span>
+          <select className="input select dep-mode" value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Art der Abhängigkeit">
+            {MODE_PRIMARY.map((k) => (
+              <option key={k} value={k}>
+                {DEP_MODES[k].label}
+              </option>
+            ))}
+          </select>
+          <select className="input select dep-other-pick" value={other} onChange={(e) => setOther(e.target.value)} aria-label="Anderes Projekt">
+            <option value="">Projekt wählen …</option>
+            {candidates.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.title}
+                {x.start ? ` (${fmtDate(x.start)} – ${x.end ? fmtDate(x.end) : '?'})` : ''}
+              </option>
+            ))}
+          </select>
+          <Btn small icon="plus" disabled={!other} onClick={() => { if (apply(other, mode)) { toast('Abhängigkeit eingetragen – das andere Projekt zeigt das Gegenstück'); setOther(''); } }}>
+            Hinzufügen
           </Btn>
         </div>
       ) : null}
-      {waiting.length ? (
+      <DepEditor data={data} refs={msRefs} self={{ ref: p.id, pid: p.id, kind: 'project' }} ownDate={p.start} label="Beginnt erst nach Meilenstein" milestonesOnly onChange={(next) => set({ dependsOn: [...(p.dependsOn || []).filter((r) => !parseRef(r).mid), ...next] })} />
+      {own ? (
+        <div>
+          <Btn small icon="calendar" onClick={() => alignToDependencies(p.id) && toast('Termine nach den Abhängigkeiten ausgerichtet')}>
+            Termine nach Vorgängern ausrichten
+          </Btn>
+        </div>
+      ) : null}
+      {waitingMs.length || waitingOnProject.length ? (
         <p className="small muted">
-          Darauf warten:{' '}
-          {waiting.map((x, i) => (
+          Meilensteine, die darauf warten:{' '}
+          {[...waitingOnProject, ...waitingMs].map((x, i) => (
             <span key={i}>
               {i ? ', ' : ''}
-              {x.kind === 'milestone' ? `Meilenstein „${x.title}“${x.project.id !== p.id ? ` (${x.project.title})` : ''}` : `„${x.title}“`}
+              {`„${x.title}“${x.project.id !== p.id ? ` (${x.project.title})` : ''}`}
               {x.on ? ` – nach „${x.on.title}“` : ''}
             </span>
           ))}
         </p>
       ) : null}
-      <p className="small muted">Abhängigkeiten gehen auf das Ende eines Projekts oder auf einen Meilenstein. Meilensteine können selbst auf andere Projekte oder Meilensteine warten (Link-Symbol neben dem Meilenstein).</p>
+      <p className="small muted">„beginnt nach Ende“ = erst wenn das andere fertig ist · „nach Anfang“ = frühestens, wenn das andere beginnt · „vor Anfang“ = fertig, bevor das andere beginnt · „vor Ende“ = fertig, bevor das andere fertig ist. Das andere Projekt zeigt jeweils das Gegenstück.</p>
     </>
   );
 }
@@ -1352,38 +1442,32 @@ function TimingResult({ r, p, data, set }) {
             .map((d, i) => {
               const other = data.projects[d.projectId];
               const before = d.type !== 'nachher' && d.type !== 'gleichzeitig';
-              const on = before ? (p.dependsOn || []).includes(other.id) : (other.dependsOn || []).includes(p.id);
+              const cur = projectLinks(p, Object.values(data.projects)).find((l) => l.other.id === other.id);
+              const want = d.type === 'nachher' ? 'vorAnfang' : d.type === 'gleichzeitig' ? 'nachAnfang' : 'nachEnde';
+              const on = cur?.mode === want;
               return (
                 <li key={i} className="ai-item">
                   <div className="ai-item-head">
                     <b>
                       {before ? 'Nach' : d.type === 'nachher' ? 'Vor' : 'Gleichzeitig mit'} „{other.title}“
                     </b>
-                    {d.type !== 'gleichzeitig' ? (
-                      on ? (
-                        <span className="adopted">
-                          <Icon name="check" size={14} /> verknüpft
-                        </span>
-                      ) : (
-                        <Btn
-                          small
-                          icon="link"
-                          onClick={() => {
-                            const all = Object.values(data.projects);
-                            if (before) {
-                              if (createsCycle(all, p.id, other.id)) return toast('Würde eine Schleife erzeugen', 'warn');
-                              set({ dependsOn: [...(p.dependsOn || []), other.id] });
-                            } else {
-                              if (createsCycle(all, other.id, p.id)) return toast('Würde eine Schleife erzeugen', 'warn');
-                              patchProject(other.id, (x) => ({ ...x, dependsOn: [...(x.dependsOn || []), p.id] }));
-                            }
-                            toast('Abhängigkeit übernommen');
-                          }}
-                        >
-                          Verknüpfen
-                        </Btn>
-                      )
-                    ) : null}
+                    {on ? (
+                      <span className="adopted">
+                        <Icon name="check" size={14} /> verknüpft
+                      </span>
+                    ) : (
+                      <Btn
+                        small
+                        icon="link"
+                        title={`Dieses Projekt ${DEP_MODES[want].label} „${other.title}“`}
+                        onClick={() => {
+                          const r = setProjectLink(p.id, other.id, want);
+                          toast(r === true ? `Abhängigkeit übernommen: ${DEP_MODES[want].label} „${other.title}“` : r, r === true ? 'ok' : 'warn');
+                        }}
+                      >
+                        Verknüpfen
+                      </Btn>
+                    )}
                   </div>
                   <p>{d.reason}</p>
                 </li>

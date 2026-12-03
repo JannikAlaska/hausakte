@@ -1131,6 +1131,15 @@ textarea.auto-text { display: block; resize: none; overflow: hidden; line-height
 .meet-derived li span { flex: 1; min-width: 0; }
 .meet-derived li.is-done span { text-decoration: line-through; color: var(--ink-3); }
 .meet-derived input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+.dep-links { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.dep-links li, .dep-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 13px; }
+.dep-add { border-style: dashed; background: var(--surface-2); margin-bottom: 8px; }
+.dep-links li.is-warn { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
+.dep-self { color: var(--ink-3); white-space: nowrap; }
+.dep-mode { width: auto; min-width: 0; max-width: 220px; height: 32px; padding-top: 0; padding-bottom: 0; font-size: 13px; }
+.dep-other-pick { flex: 1 1 180px; width: auto; min-width: 0; height: 32px; padding-top: 0; padding-bottom: 0; font-size: 13px; }
+.dep-other { font-weight: 600; text-align: left; flex: 1 1 auto; min-width: 0; }
+.dep-warn { color: var(--warn); display: inline-flex; }
 .furn-overlap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); }
 .furn-overlap > span { flex: 1; min-width: 140px; }
 .furn-overlap .ico { color: var(--warn); flex: none; }

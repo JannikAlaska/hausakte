@@ -10,7 +10,7 @@ import { taxYear } from './tax.js';
 import { pvSelection, pvCosts, inverterKind, autoInverterKw } from './pv.js';
 import { photoDocs, allSpots } from './photos.js';
 import { decOf, matrix } from './decisions.js';
-import { buildingStats, componentWear, projectCost, sortFloors, consumptionByYear, heatingIndex, roomArea, resolveRef } from './metrics.js';
+import { buildingStats, componentWear, projectCost, sortFloors, consumptionByYear, heatingIndex, roomArea, resolveRef, parseRef } from './metrics.js';
 import { bearingName } from './roof.js';
 import { todayISO, fmtNum } from './util.js';
 import { isSupabaseMode, makeSupaSample } from './supa.js';
@@ -294,7 +294,7 @@ export function houseContext(d, { withProjects = true, withComponents = true, wi
     for (const p of projects) {
       const c = projectCost(p);
       L.push(
-        `- [${p.id}] ${p.title} (${projectKind(p.kind).name}), Status ${statusOf(p.status).name}, ${p.start || '?'} bis ${p.end || '?'}, Kosten ca. ${fmtNum(c.best, 0)} €${(p.dependsOn || []).length ? `, startet erst nach ${p.dependsOn.join(', ')}` : ''}${(p.funding || []).length ? `, Förderung: ${p.funding.map((f) => `${f.program} (${f.status})`).join('; ')}` : ''}`,
+        `- [${p.id}] ${p.title} (${projectKind(p.kind).name}), Status ${statusOf(p.status).name}, ${p.start || '?'} bis ${p.end || '?'}, Kosten ca. ${fmtNum(c.best, 0)} €${(p.dependsOn || []).length ? `, Abhängigkeiten: ${p.dependsOn.map(depShort).join(', ')}` : ''}${(p.funding || []).length ? `, Förderung: ${p.funding.map((f) => `${f.program} (${f.status})`).join('; ')}` : ''}`,
       );
       if (p.hints?.trim()) L.push(`  Hinweise: ${String(p.hints).replace(/\s+/g, ' ').slice(0, 300)}`);
       for (const m of p.milestones || [])
@@ -308,9 +308,30 @@ export function houseContext(d, { withProjects = true, withComponents = true, wi
   return L.join('\n');
 }
 
+// "beginnt nach Ende von [p-1]" style, for the compact project list (the reference keeps its id)
+const DEP_TEXT = { FS: 'beginnt nach Ende von', SS: 'beginnt nach Anfang von', FF: 'endet nach Ende von', MS: 'nach Meilenstein' };
+function depShort(ref) {
+  const r = parseRef(ref);
+  return `${DEP_TEXT[r.type]} ${ref}`;
+}
 function depName(d, ref) {
   const r = resolveRef(d.projects || {}, ref);
-  return r ? (r.kind === 'milestone' ? `Meilenstein „${r.title}“ von „${r.project.title}“ (${r.date || 'ohne Datum'})` : `Ende von „${r.title}“ (${r.date || 'offen'})`) : ref;
+  if (!r) return ref;
+  if (r.kind === 'milestone') return `nach Meilenstein „${r.title}“ von „${r.project.title}“ (${r.date || 'ohne Datum'})`;
+  return r.type === 'SS' ? `beginnt nach Anfang von „${r.title}“ (${r.date || 'offen'})` : r.type === 'FF' ? `endet nach Ende von „${r.title}“ (${r.date || 'offen'})` : `beginnt nach Ende von „${r.title}“ (${r.date || 'offen'})`;
+}
+// the counterparts: projects that wait for p
+function waitingFor(p, d) {
+  const out = [];
+  for (const q of Object.values(d.projects || {})) {
+    if (q.id === p.id || q.archived) continue;
+    for (const ref of q.dependsOn || []) {
+      const r = parseRef(ref);
+      if (r.mid || r.pid !== p.id) continue;
+      out.push(r.type === 'SS' ? `beginnt vor Anfang von „${q.title}“` : r.type === 'FF' ? `endet vor Ende von „${q.title}“` : `endet vor Anfang von „${q.title}“`);
+    }
+  }
+  return out;
 }
 
 function projectBlock(p, d) {
@@ -325,7 +346,7 @@ function projectBlock(p, d) {
     `Summe ca. ${fmtNum(c.best, 0)} €`,
     `Rahmenbedingungen: ${(p.constraints || []).map((k) => k.text).join('; ') || 'keine'}`,
     `Bereits erfasste Förderung: ${(p.funding || []).map((f) => `${f.program} (${f.provider}, ${f.status})`).join('; ') || 'keine'}`,
-    `Startet erst nach: ${(p.dependsOn || []).map((r) => depName(d, r)).join('; ') || 'keine Abhängigkeit'}`,
+    `Abhängigkeiten: ${[...(p.dependsOn || []).map((r) => depName(d, r)), ...waitingFor(p, d)].join('; ') || 'keine'}`,
     `Meilensteine: ${(p.milestones || []).map((m) => `${m.title} ${m.date || 'ohne Datum'}${m.done ? ' (erledigt)' : ''}${(m.dependsOn || []).length ? ` – erst nach ${m.dependsOn.map((r) => depName(d, r)).join(', ')}` : ''}`).join('; ') || 'keine'}`,
     `Hinweise: ${p.hints?.trim() || '–'}`,
     `Offene Aufgaben: ${(p.constraints || []).filter((c) => !c.done).map((c) => `${c.text}${c.due ? ` (bis ${c.due})` : ''}${c.who ? ` [${c.who}]` : ''}`).join('; ') || 'keine'}`,

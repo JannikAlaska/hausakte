@@ -5,7 +5,7 @@ import { useDictation, mmss, meetingDocs } from './meetings.jsx';
 import { closeDrawer, openDrawer, toast } from './state.js';
 import { aiChat, aiErrorText, isHardAiError, AI_DISCLAIMER } from '../ai.js';
 import { createProject, patchProject, addFunding, addCost, addConstraint, addMilestone, deleteMilestone, addMeeting, addNote, updateNote, deleteNote } from '../actions.js';
-import { resolveRef, createsCycle, msRef, sortFloors } from '../metrics.js';
+import { resolveRef, createsCycle, msRef, sortFloors, parseRef, refBase } from '../metrics.js';
 import { floorPlanInfo, measurePoints, dimLength, lineLength, resizeLine, relink, r3, roomOfPoint, wallFrontPoint } from '../planops.js';
 import { FURNITURE, RAD_TYPES, furnType, furnSize, placeFurniture, snapToWalls, radiatorOutput, furnName, snapPiece } from '../furniture.js';
 import { labelPoint } from '../geometry.js';
@@ -64,20 +64,33 @@ export function makeTools(log, ask = async () => false) {
       const ref = String(r);
       const d = resolveRef(projects, ref);
       if (!d) throw new Error(`Unbekannte Abhängigkeit ${ref}`);
-      if (ref === self) throw new Error('Ein Eintrag kann nicht von sich selbst abhängen');
-      if (createsCycle(all, self, ref)) throw new Error(`Abhängigkeit ${ref} würde eine Schleife erzeugen`);
-      if (!out.includes(ref)) out.push(ref);
+      if (refBase(ref) === self) throw new Error('Ein Eintrag kann nicht von sich selbst abhängen');
+      if (self.includes('#') && parseRef(ref).type !== 'FS' && parseRef(ref).type !== 'MS') throw new Error('Meilensteine warten nur auf das Ende eines Projekts oder auf einen Meilenstein');
+      if (createsCycle(all, self, refBase(ref))) throw new Error(`Abhängigkeit ${ref} würde eine Schleife erzeugen`);
+      // one link per pair: a new kind replaces the old one
+      const base = refBase(ref);
+      const i = out.findIndex((x) => refBase(x) === base);
+      if (i >= 0) out.splice(i, 1);
+      out.push(ref);
     }
     return out;
   };
   const nextDeps = (cur, input, self) => {
     let next = Array.isArray(input.dependsOn) ? checkRefs(input.dependsOn, self) : [...(cur || [])];
-    if (Array.isArray(input.addDependsOn)) next = [...new Set([...next, ...checkRefs(input.addDependsOn, self)])];
-    if (Array.isArray(input.removeDependsOn)) next = next.filter((r) => !input.removeDependsOn.map(String).includes(r));
+    if (Array.isArray(input.addDependsOn)) {
+      const add = checkRefs(input.addDependsOn, self);
+      next = [...next.filter((r) => !add.some((a) => refBase(a) === refBase(r))), ...add];
+    }
+    if (Array.isArray(input.removeDependsOn)) next = next.filter((r) => !input.removeDependsOn.map((x) => refBase(String(x))).includes(refBase(r)));
     return next;
   };
   const depProps = {
-    dependsOn: { type: 'array', items: { type: 'string' }, description: 'Ersetzt die Abhängigkeiten: Projekt-IDs (nach Projektende) oder "Projekt-ID#Meilenstein-ID"' },
+    dependsOn: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Ersetzt die Abhängigkeiten dieses Eintrags (er wartet darauf): "Projekt-ID" = beginnt nach Ende, "Projekt-ID:SS" = beginnt nach Anfang, "Projekt-ID:FF" = endet nach Ende, "Projekt-ID#Meilenstein-ID" = nach Meilenstein. Soll dieses Projekt VOR einem anderen liegen ("endet vor Anfang/vor Ende von X"), trage die Abhängigkeit beim anderen Projekt ein (X wartet auf dieses). Meilensteine kennen nur Projekt-ID und Meilenstein-Referenz.',
+    },
     addDependsOn: { type: 'array', items: { type: 'string' }, description: 'Fügt Abhängigkeiten hinzu' },
     removeDependsOn: { type: 'array', items: { type: 'string' }, description: 'Entfernt Abhängigkeiten' },
   };

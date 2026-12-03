@@ -2,7 +2,7 @@
 import { putDoc, updateDoc, getState, deleteDoc } from './store.js';
 import { uid, todayISO, addDays, parseISO, toISO, diffDays, isISO, fmtDate } from './util.js';
 import { projectKind, PROJECT_KINDS, CONSTRAINT_KINDS, FUNDING_TYPES } from './catalog.js';
-import { resolveRef } from './metrics.js';
+import { resolveRef, parseRef, depRef, DEP_MODES, createsCycle } from './metrics.js';
 import { matchContact } from './contacts.js';
 import { recordDecision } from './decisions.js';
 
@@ -61,7 +61,7 @@ export const archiveProject = (id, on = true) => patchProject(id, (p) => ({ ...p
 export function deleteProject(id) {
   const s = getState();
   if (!s.projects[id]?.archived) return false;
-  dropRefs((r) => r === id || String(r).startsWith(id + '#'), id);
+  dropRefs((r) => parseRef(r).pid === id, id);
   for (const d of Object.values(s.documents)) if (d.projectId === id) updateDoc('documents', d.id, (x) => ({ ...x, projectId: null }), 50);
   deleteDoc('projects', id);
 }
@@ -125,17 +125,52 @@ export function alignMilestone(projectId, mid) {
   return true;
 }
 
-// Shifts a project to start right after its latest dependency, keeping its duration.
+// Shifts a project so it fits all the links it waits for, keeping its duration: after the end of a
+// predecessor (FS, next Monday), not before its start (SS), and ending not before its end (FF).
 export function alignToDependencies(id) {
   const s = getState();
   const p = s.projects[id];
   if (!p) return false;
-  const ends = (p.dependsOn || []).map((r) => resolveRef(s.projects, r)?.date).filter(Boolean).sort();
-  if (!ends.length) return false;
   const dur = p.start && p.end ? diffDays(p.start, p.end) : 14;
-  const start = nextMonday(ends[ends.length - 1], 1);
+  const starts = (p.dependsOn || [])
+    .map((r) => {
+      const d = resolveRef(s.projects, r);
+      if (!d?.date) return null;
+      if (d.type === 'SS') return d.date;
+      if (d.type === 'FF') return addDays(d.date, -dur);
+      return nextMonday(d.date, 1);
+    })
+    .filter(Boolean)
+    .sort();
+  if (!starts.length) return false;
+  const start = starts[starts.length - 1];
   patchProject(id, (x) => ({ ...x, start, end: addDays(start, dur) }));
   return true;
+}
+
+// ---------- links between two projects (dependencies with a kind) ----------
+// mode: a key of DEP_MODES seen from project `id` ("nachEnde", "vorAnfang" …). The link is stored at the
+// waiting project; any earlier link between the two (either direction) is replaced. -> true, or an error text
+export function setProjectLink(id, otherId, mode) {
+  const s = getState();
+  const m = DEP_MODES[mode];
+  if (!m || !s.projects[id] || !s.projects[otherId] || id === otherId) return 'Unbekanntes Projekt';
+  const [holder, target] = m.succ ? [id, otherId] : [otherId, id];
+  // without the link being replaced, the new one must not close a loop
+  const rest = Object.values(s.projects).map((p) => (p.id === id || p.id === otherId ? { ...p, dependsOn: (p.dependsOn || []).filter((r) => ![id, otherId].includes(parseRef(r).pid) || parseRef(r).mid) } : p));
+  if (createsCycle(rest, holder, target)) return 'Das würde eine Schleife erzeugen – das andere Projekt wartet schon (indirekt) auf dieses.';
+  removeProjectLink(id, otherId);
+  patchProject(holder, (x) => ({ ...x, dependsOn: [...(x.dependsOn || []), depRef(target, m.type)] }));
+  return true;
+}
+// removes every project-to-project link between the two (milestone links stay)
+export function removeProjectLink(id, otherId) {
+  const s = getState();
+  for (const [a, b] of [[id, otherId], [otherId, id]]) {
+    const p = s.projects[a];
+    if (p && (p.dependsOn || []).some((r) => !parseRef(r).mid && parseRef(r).pid === b))
+      patchProject(a, (x) => ({ ...x, dependsOn: (x.dependsOn || []).filter((r) => parseRef(r).mid || parseRef(r).pid !== b) }));
+  }
 }
 
 export function createComponent(preset = {}) {
