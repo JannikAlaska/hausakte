@@ -1633,6 +1633,12 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .plan-focus b { color: var(--ink); }
 .plan-focus-dot { width: 9px; height: 9px; border-radius: 3px; background: var(--accent); flex: none; }
 .plan-focus-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.room-fx-chips { display: inline-flex; align-items: center; gap: 4px; flex: none; padding-left: 8px; border-left: 1px solid var(--line); }
+.room-fx-chip { display: inline-flex; align-items: center; gap: 1px; padding: 1px 5px 1px 3px; border-radius: 6px; background: var(--surface-2); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.room-fx-chip .ico { color: #c98a00; }
+.room-fx { display: flex; flex-direction: column; gap: 4px; }
+.room-fx .legend-list { margin: 0; }
+.room-fx-total { margin: 2px 0 0; color: var(--ink-2); }
 .plan-focus-x { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--surface-2); color: var(--ink-2); }
 .plan-focus-x:hover { color: var(--ink); background: var(--surface-3); }
 @media (max-width: 760px) {

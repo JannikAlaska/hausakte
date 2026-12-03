@@ -1482,6 +1482,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
                 {focusDims ? ` · ${focusDims.rect ? '' : 'max. '}${fmtFixed(focusDims.width, 2)} × ${fmtFixed(focusDims.depth, 2)} m` : ''}
                 {focusDims?.height ? ` · ${fmtFixed(focusDims.height, 2)} m hoch` : ''}
               </span>
+              <RoomFixtures floor={floor} room={focus.room} filter={instF} compact />
               <button type="button" className="plan-focus-x" aria-label="Fokus aufheben" title="Fokus aufheben (Esc)" onClick={() => { setSel(null); clearFocus(); }}>
                 <Icon name="x" size={14} />
               </button>
@@ -1729,7 +1730,7 @@ function FloorEditor({ data, floor, floors, persist, guide, ctx }) {
         ) : selOpening ? (
           <OpeningProps o={selOpening} w={walls.find((w) => w.id === sel.wallId)} mutate={mutate} onDelete={deleteSelection} />
         ) : selRoom ? (
-          <RoomProps r={selRoom} floor={floor} mutate={mutate} onDelete={deleteSelection} focus={sel.focus} noDetails={ctx} onHighlight={setHlSide} />
+          <RoomProps r={selRoom} floor={floor} mutate={mutate} onDelete={deleteSelection} focus={sel.focus} noDetails={ctx} onHighlight={setHlSide} filter={instF} />
         ) : selItem ? (
           <StairProps it={selItem} mutate={mutate} onDelete={deleteSelection} />
         ) : selDim ? (
@@ -2712,7 +2713,7 @@ function OpeningProps({ o, w, mutate, onDelete }) {
   );
 }
 
-function RoomProps({ r, floor, mutate, onDelete, focus, noDetails, onHighlight }) {
+function RoomProps({ r, floor, mutate, onDelete, focus, noDetails, onHighlight, filter = 'alle' }) {
   const set = (patch) => mutate((f) => ({ ...f, rooms: f.rooms.map((x) => (x.id === r.id ? { ...x, ...patch } : x)) }), { refresh: false });
   const ref = useRef(null);
   useEffect(() => {
@@ -2736,6 +2737,7 @@ function RoomProps({ r, floor, mutate, onDelete, focus, noDetails, onHighlight }
         <b className="mono">{fmtFixed(Math.abs(polyArea(r.poly || [])), 2)} m²</b>
       </div>
       {r.manual ? <p className="small muted">Als Polygon gezeichnet – folgt Wandänderungen nicht automatisch.</p> : <p className="small muted">Folgt automatisch den umgebenden Wänden.</p>}
+      <RoomFixtures floor={floor} room={r} filter={filter} />
       <RoomSides r={r} floor={floor} mutate={mutate} onHighlight={onHighlight} />
       {noDetails ? null : (
         <Btn small icon="edit" onClick={() => openDrawer({ type: 'room', floorId: floor.id, roomId: r.id })}>
@@ -2927,6 +2929,99 @@ function StairProps({ it, mutate, onDelete }) {
         </Field>
       </div>
       <p className="small muted">In der Etage darüber wird automatisch eine Deckenöffnung ausgespart.</p>
+    </div>
+  );
+}
+
+// ---------- connections in a room ----------
+const FILTER_LABEL = { alle: 'Bestand + geplant', bestand: 'nur Bestand', geplant: 'nur geplant' };
+// the connections of a room after the Bestand/geplant filter: per kind (how many boxes, how many gangs) and
+// the totals an electrician counts (sockets and switches including those in combinations)
+function roomFixtureCounts(floor, room, filter) {
+  const pts = (floor.points || []).filter((q) => statusShown(filter, q.status || 'bestand') && roomOfPoint(floor, q)?.id === room.id);
+  const by = new Map();
+  const tot = { sockets: 0, switches: 0, lamps: 0, net: 0, water: 0, gas: 0 };
+  for (const q of pts) {
+    const k = fixtureKind(q.kind);
+    const e = by.get(k.key) || { kind: k, n: 0, gangs: 0, sw: 0, so: 0 };
+    e.n++;
+    if (k.combo) {
+      const c = comboParts(q);
+      e.sw += c.switches;
+      e.so += c.sockets;
+      tot.switches += c.switches;
+      tot.sockets += c.sockets;
+    } else {
+      const g = k.multi ? Math.max(1, q.count || 1) : 1;
+      e.gangs += g;
+      if (q.kind === 'steckdose') tot.sockets += g;
+      else if (q.kind === 'schalter') tot.switches += g;
+      else if (q.kind === 'netzwerk') tot.net += g;
+      else if (q.kind === 'lampe') tot.lamps += 1;
+      else if (q.kind === 'wasser') tot.water += 1;
+      else if (q.kind === 'gas') tot.gas += 1;
+    }
+    by.set(k.key, e);
+  }
+  return { list: FIXTURE_KINDS.filter((k) => by.has(k.key)).map((k) => by.get(k.key)), tot, n: pts.length };
+}
+const TOTALS = [
+  { key: 'sockets', icon: 'socket', one: 'Steckdose', many: 'Steckdosen' },
+  { key: 'switches', icon: 'switch', one: 'Schalter', many: 'Schalter' },
+  { key: 'lamps', icon: 'lamp', one: 'Leuchte', many: 'Leuchten' },
+  { key: 'net', icon: 'network', one: 'LAN-Dose', many: 'LAN-Dosen' },
+  { key: 'water', icon: 'tap', one: 'Wasseranschluss', many: 'Wasseranschlüsse' },
+  { key: 'gas', icon: 'valve', one: 'Gasanschluss', many: 'Gasanschlüsse' },
+];
+const totalText = (t) => TOTALS.filter((x) => t[x.key]).map((x) => `${t[x.key]} ${t[x.key] === 1 ? x.one : x.many}`).join(' · ');
+
+// compact: icons with numbers (focus bar); otherwise a list per kind with the totals below (room panel)
+function RoomFixtures({ floor, room, filter = 'alle', compact = false }) {
+  const c = roomFixtureCounts(floor, room, filter);
+  if (compact)
+    return c.n ? (
+      <span className="room-fx-chips" title={`Anschlüsse (${FILTER_LABEL[filter] || FILTER_LABEL.alle}): ${totalText(c.tot)}`}>
+        {TOTALS.filter((x) => c.tot[x.key]).map((x) => (
+          <span key={x.key} className="room-fx-chip">
+            <Icon name={x.icon} size={13} />
+            {c.tot[x.key]}
+          </span>
+        ))}
+      </span>
+    ) : null;
+  return (
+    <div className="room-fx">
+      <span className="field-label">Anschlüsse im Raum · {FILTER_LABEL[filter] || FILTER_LABEL.alle}</span>
+      {c.n ? (
+        <>
+          <ul className="legend-list">
+            {c.list.map((e) => (
+              <li key={e.kind.key}>
+                <span style={{ color: e.kind.color, display: 'inline-flex' }}>
+                  <Icon name={e.kind.icon} size={14} />
+                </span>
+                <span>
+                  {e.kind.name}
+                  {e.kind.combo ? (
+                    <small className="muted">
+                      {' '}
+                      · {e.sw} Schalter, {e.so} Steckdose{e.so === 1 ? '' : 'n'}
+                    </small>
+                  ) : e.gangs > e.n ? (
+                    <small className="muted"> · in {e.n} Dose{e.n === 1 ? '' : 'n'}</small>
+                  ) : null}
+                </span>
+                <b>{e.kind.combo ? e.n : e.gangs}</b>
+              </li>
+            ))}
+          </ul>
+          <p className="small room-fx-total">
+            <b>Gesamt:</b> {totalText(c.tot)}
+          </p>
+        </>
+      ) : (
+        <p className="small muted">{filter === 'alle' ? 'Noch keine Anschlüsse eingezeichnet.' : `Keine Anschlüsse (${FILTER_LABEL[filter]}).`}</p>
+      )}
     </div>
   );
 }
