@@ -23,7 +23,7 @@ import { projectCost, projectIssues, projectProgress, createsCycle, isDone, cost
 import { createProject, patchProject, deleteProject, archiveProject, addFunding, addCost, addConstraint, addMilestone, deleteMilestone, alignMilestone, alignToDependencies, setProjectLink, removeProjectLink } from '../actions.js';
 import { aiFunding, aiTiming, aiCosts, aiRisks, aiRoadmap } from '../ai.js';
 import { updateHouse } from '../store.js';
-import { uid, fmtEuro, fmtDate, fmtDayMonth, fmtMonth, todayISO, addDays, diffDays, parseISO, toISO, isISO, MONTHS, fmtNum, safeUrl } from '../util.js';
+import { uid, fmtEuro, fmtDate, fmtDayMonth, fmtMonth, todayISO, addDays, diffDays, parseISO, toISO, isISO, MONTHS, fmtNum, safeUrl, hintLines, toBullets } from '../util.js';
 
 const { useState, useEffect, useRef, useMemo } = React;
 
@@ -611,7 +611,11 @@ export function ProjectDrawer({ data, drawer }) {
               <Icon name="info" size={16} />
               <div>
                 <b>Hinweise</b>
-                <div className="pre-wrap">{p.hints}</div>
+                <ul className="hint-list">
+                  {hintLines(p.hints).map((l, i) => (
+                    <li key={i}>{l}</li>
+                  ))}
+                </ul>
               </div>
             </div>
           ) : null}
@@ -650,7 +654,7 @@ export function ProjectDrawer({ data, drawer }) {
             {(() => {
               const hints = (
                 <Field label="Hinweise" hint="Wird oben hervorgehoben – z. B. Abhängigkeiten, Fristen, Auflagen">
-                  <TextInput id={'p-hints-' + p.id} multiline rows={3} value={p.hints || ''} onChange={(v) => set({ hints: v })} placeholder="z. B. Erst nach Zählerschrank-Tausch · Antrag KfW vor Auftrag · Gerüst mit Dach teilen" />
+                  <TextInput id={'p-hints-' + p.id} multiline rows={4} value={p.hints || ''} onChange={(v) => set({ hints: v })} placeholder={'Ein Stichpunkt pro Zeile, z. B.\n- Erst nach Zählerschrank-Tausch\n- KfW-Antrag vor Auftrag\n- Gerüst mit Dach teilen'} />
                 </Field>
               );
               return emptyAtOpen.has('hints') ? <MoreFields items={[{ k: 'hints', label: 'Hinweise (oben hervorgehoben)', el: hints }]} grid="stack" /> : hints;
@@ -1456,6 +1460,8 @@ function FundingResult({ r, p }) {
 }
 
 function TimingResult({ r, p, data, set }) {
+  // hints come as a list of short points (older results: one text)
+  const aiHints = Array.isArray(r.hints) ? r.hints.map((h) => String(h || '').trim()).filter(Boolean) : hintLines(r.hints);
   const start = safeDate(r.start),
     end = safeDate(r.end);
   const same = start === p.start && end === p.end;
@@ -1490,16 +1496,20 @@ function TimingResult({ r, p, data, set }) {
           ))}
         </ul>
       ) : null}
-      {r.hints ? (
+      {aiHints.length ? (
         <div className="callout callout-info">
           <Icon name="info" size={16} />
-          <div style={{ flex: 1 }}>{r.hints}</div>
-          {(p.hints || '').includes(r.hints) ? (
+          <ul className="hint-list" style={{ flex: 1 }}>
+            {aiHints.map((h, i) => (
+              <li key={i}>{h}</li>
+            ))}
+          </ul>
+          {aiHints.every((h) => hintLines(p.hints).includes(h)) ? (
             <span className="adopted">
               <Icon name="check" size={14} /> übernommen
             </span>
           ) : (
-            <Btn small icon="plus" onClick={() => { set({ hints: [p.hints?.trim(), r.hints].filter(Boolean).join('\n') }); toast('In die Hinweise übernommen'); }}>
+            <Btn small icon="plus" onClick={() => { const have = hintLines(p.hints); set({ hints: toBullets([...have, ...aiHints.filter((h) => !have.includes(h))].join('\n')) }); toast('In die Hinweise übernommen'); }}>
               In Hinweise
             </Btn>
           )}

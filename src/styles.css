@@ -865,6 +865,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 /* project hints and dependencies */
 .pre-wrap { white-space: pre-wrap; }
 .hints-callout b { display: block; margin-bottom: 2px; }
+.hint-list { margin: 2px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
+.hint-list li { line-height: 1.4; }
+.hint-list li::marker { color: var(--info); }
 .g-name .g-hint { color: var(--info); flex: none; }
 .dep-select { width: auto; min-height: 30px; padding: 3px 28px 3px 9px; font-size: 12.5px; max-width: 100%; }
 .ms-block { display: flex; flex-direction: column; gap: 4px; }

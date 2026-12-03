@@ -16,7 +16,7 @@ import { setUI, go } from './state.js';
 import { createContact, updateContact, deleteContact, setContactLinks } from '../contacts.js';
 import { getState } from '../store.js';
 import { PROJECT_KINDS, CONSTRAINT_KINDS, FUNDING_TYPES, FUNDING_STATUS, STATUS, status as statusOf } from '../catalog.js';
-import { isISO } from '../util.js';
+import { isISO, toBullets } from '../util.js';
 
 const { useState, useRef, useEffect } = React;
 
@@ -125,8 +125,8 @@ export function makeTools(log, ask = async () => false) {
           start: { type: 'string', description: 'YYYY-MM-DD' },
           end: { type: 'string', description: 'YYYY-MM-DD' },
           notes: { type: 'string', description: 'ersetzt die Notizen' },
-          hints: { type: 'string', description: 'ersetzt die Hinweise (Abhängigkeiten, Fristen, Besonderheiten)' },
-          appendHints: { type: 'string', description: 'hängt einen Hinweis an die bestehenden an' },
+          hints: { type: 'string', description: 'ersetzt die Hinweise (Abhängigkeiten, Fristen, Besonderheiten): knappe Stichpunkte, eine Zeile je Punkt mit „- “, je höchstens ~10 Wörter, keine Projekt-IDs' },
+          appendHints: { type: 'string', description: 'hängt Stichpunkte an die bestehenden Hinweise an (eine Zeile je Punkt, je höchstens ~10 Wörter)' },
           archived: { type: 'boolean', description: 'true deaktiviert das Projekt (aus Plan und Budget genommen), false aktiviert es wieder. Löschen kann nur der Nutzer selbst.' },
           ...depProps,
         },
@@ -144,8 +144,8 @@ export function makeTools(log, ask = async () => false) {
         if (isISO(input.end)) (patch.end = input.end), changed.push('Ende');
         if ((patch.end || p.end) && (patch.start || p.start) && (patch.end || p.end) < (patch.start || p.start)) throw new Error('Ende liegt vor dem Start');
         if (typeof input.notes === 'string') (patch.notes = str(input.notes)), changed.push('Notizen');
-        if (typeof input.hints === 'string') (patch.hints = str(input.hints)), changed.push('Hinweise');
-        if (input.appendHints) (patch.hints = [(patch.hints ?? p.hints ?? '').trim(), str(input.appendHints, 600)].filter(Boolean).join('\n')), changed.push('Hinweise');
+        if (typeof input.hints === 'string') (patch.hints = toBullets(str(input.hints))), changed.push('Hinweise');
+        if (input.appendHints) (patch.hints = toBullets([(patch.hints ?? p.hints ?? '').trim(), str(input.appendHints, 600)].filter(Boolean).join('\n'))), changed.push('Hinweise');
         if (input.dependsOn || input.addDependsOn || input.removeDependsOn) (patch.dependsOn = nextDeps(p.dependsOn, input, p.id)), changed.push('Abhängigkeiten');
         if (typeof input.archived === 'boolean' && input.archived !== !!p.archived) (patch.archived = input.archived), (patch.archivedAt = input.archived ? Date.now() : null), changed.push(input.archived ? 'deaktiviert' : 'wieder aktiviert');
         if (!changed.length) return 'Keine gültigen Änderungen übergeben';
@@ -166,7 +166,7 @@ export function makeTools(log, ask = async () => false) {
           end: { type: 'string', description: 'YYYY-MM-DD' },
           priority: { type: 'number', description: '1 hoch, 2 mittel, 3 niedrig' },
           notes: { type: 'string' },
-          hints: { type: 'string', description: 'Hinweise zu Abhängigkeiten, Fristen, Besonderheiten' },
+          hints: { type: 'string', description: 'Hinweise zu Abhängigkeiten, Fristen, Besonderheiten: knappe Stichpunkte, eine Zeile je Punkt mit „- “' },
           dependsOn: depProps.dependsOn,
         },
         required: ['title', 'kind'],
@@ -180,7 +180,7 @@ export function makeTools(log, ask = async () => false) {
           end: isISO(input.end) ? input.end : undefined,
           priority: [1, 2, 3].includes(Number(input.priority)) ? Number(input.priority) : 2,
           notes: str(input.notes),
-          hints: str(input.hints),
+          hints: toBullets(str(input.hints)),
           dependsOn: deps,
         });
         log({ kind: 'project', id, text: `Projekt angelegt: ${input.title}` });

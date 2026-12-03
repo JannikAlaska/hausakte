@@ -95,3 +95,13 @@ export function safeUrl(u) {
 export function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+// Project notes like "Hinweise" as bullet points: one point per line, "- " in front. hintLines() reads both that
+// and older free text (one point per line, markers removed); toBullets() writes it.
+export function hintLines(text) {
+  return String(text || '')
+    .split('\n')
+    .map((l) => l.replace(/^\s*(?:[-•*–]\s+)/, '').trim())
+    .filter(Boolean);
+}
+export const toBullets = (text) => hintLines(text).map((l) => `- ${l}`).join('\n');
