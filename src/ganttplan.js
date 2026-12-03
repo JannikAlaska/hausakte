@@ -91,15 +91,38 @@ export function ganttPages(data, { projectIds, from, to, milestones = true, deps
   const top = scaleTop + scaleH;
   const legendH = 26;
   const room = H - M - 14 - legendH - top;
-  const baseRowH = (milestones ? 34 : 22) * (big ? 1.15 : 1);
-  const perPage = Math.max(1, Math.floor(room / baseRowH));
-  // few projects: taller rows (up to 1.8×), so the chart fills the page instead of its top quarter
-  const rowH = shown.length && shown.length < perPage ? Math.min(baseRowH * 1.8, room / shown.length) : baseRowH;
+  // Every project is a group: its row with the bar, then one slim row per milestone in the period (name on the
+  // left, diamond and date in the timeline) – so labels never pile up on the bar.
+  const msOf = (p) => (milestones ? (p.milestones || []).filter((m) => isISO(m.date) && m.date >= from && m.date <= to).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)) : []);
+  const baseMain = 24 * (big ? 1.15 : 1);
+  const baseMs = 11.5 * (big ? 1.12 : 1);
+  const groupH = (p, f = 1) => baseMain * f + msOf(p).length * baseMs * Math.min(f, 1.3) + (msOf(p).length ? 4 : 0);
+  // pages: whole groups; a group taller than a page gets a page of its own (its last milestones are cut)
+  const chunks = [];
+  let cur = [],
+    used = 0;
+  for (const p of shown) {
+    const h = groupH(p);
+    if (cur.length && used + h > room) {
+      chunks.push(cur);
+      cur = [];
+      used = 0;
+    }
+    cur.push(p);
+    used += h;
+  }
+  if (cur.length || !chunks.length) chunks.push(cur);
+  // a single page with room to spare: taller rows (up to 1.5×), so the chart fills the page
+  const total = shown.reduce((s, p) => s + groupH(p), 0);
+  const f = chunks.length === 1 && total > 0 && total < room ? Math.min(1.5, room / total) : 1;
+  const mainH = baseMain * f;
+  const msH = baseMs * Math.min(f, 1.3);
   const days = Math.max(1, diffDays(from, to) + 1);
   const k = (x1 - x0) / days;
   const X = (iso) => x0 + diffDays(from, iso) * k;
-  const chunks = [];
-  for (let i = 0; i < Math.max(1, shown.length); i += perPage) chunks.push(shown.slice(i, i + perPage));
+  // a date with the year when the period spans more than one year
+  const multiYear = from.slice(0, 4) !== to.slice(0, 4);
+  const dmy = (iso) => (multiYear ? `${dm(iso)}${iso.slice(2, 4)}` : dm(iso));
   const house = data.house || {};
   const title = `Zeitplan${house.name ? ` · ${house.name}` : ''}`;
   const fs = big ? 9 : 8;
@@ -116,7 +139,14 @@ export function ganttPages(data, { projectIds, from, to, milestones = true, deps
     const monthW = 30.4 * k;
     const unit = monthW >= 16 ? 'month' : 'quarter';
     g.text(M, scaleTop + 18, 'Projekt', { size: 7.5, bold: true, color: MUTED });
-    const yBot = top + rows.length * rowH;
+    // where each group starts on this page
+    const groupY = new Map();
+    let yy = top;
+    for (const p of rows) {
+      groupY.set(p.id, yy);
+      yy += mainH + msOf(p).length * msH + (msOf(p).length ? 4 : 0);
+    }
+    const yBot = Math.min(yy, H - M - 14 - legendH);
     g.clip(x0, scaleTop, x1 - x0, yBot - scaleTop + 1);
     for (let m = firstOfMonth(from); m <= to; m = nextMonth(m)) {
       const d = parseISO(m);
@@ -142,81 +172,54 @@ export function ganttPages(data, { projectIds, from, to, milestones = true, deps
     g.unclip();
     g.line(M, top, x1, top, { stroke: '#9aa0aa', w: 0.6 });
 
-    // rows
-    const rowY = new Map();
+    // rows: project name and state, below it the names of its milestones
+    const msSize = big ? 7.4 : 6.8;
     rows.forEach((p, i) => {
-      const y = top + i * rowH;
-      rowY.set(p.id, y);
-      if (i % 2) g.rect(M, y, x1 - M, rowH, { fill: '#f7f8fa' });
-      g.line(M, y + rowH, x1, y + rowH, { stroke: '#eceef2', w: 0.4 });
+      const y = groupY.get(p.id);
+      const list = msOf(p);
+      const gh = mainH + list.length * msH + (list.length ? 4 : 0);
+      if (i % 2) g.rect(M, y, x1 - M, Math.min(gh, yBot - y), { fill: '#f7f8fa' });
+      if (y + gh <= yBot + 0.5) g.line(M, y + gh, x1, y + gh, { stroke: '#e3e5ea', w: 0.5 });
       const t = ganttTone(p, today);
-      const nameY = milestones ? y + rowH / 2 - 1 : y + rowH / 2 + 1;
+      const nameY = y + mainH / 2 - 1;
       g.text(M + 2, nameY, fit(p.title, fs, nameW - 12, true), { size: fs, bold: true, color: INK });
-      const sub = `${statusOf(p.status).name}${p.start && p.end ? ` · ${dm(p.start)}–${dm(p.end)}${p.end.slice(0, 4)}` : ' · ohne Termin'}`;
+      const sub = `${statusOf(p.status).name}${p.start && p.end ? ` · ${dm(p.start)}–${dm(p.end)}${p.end.slice(0, 4)}` : ' · ohne Termin'}${list.length ? ` · ${list.length} Meilenstein${list.length === 1 ? '' : 'e'}` : ''}`;
       g.text(M + 2, nameY + fs + 1, fit(sub, fs - 1.5, nameW - 12), { size: fs - 1.5, color: GANTT_TONES[t].text === '#ffffff' ? '#17936a' : MUTED });
+      list.forEach((m, j) => {
+        const my = y + mainH + j * msH + msH / 2;
+        if (my + msH / 2 > yBot + 0.5) return;
+        const r = msSize * 0.36;
+        g.path([[M + 12, my - r], [M + 12 + r, my], [M + 12, my + r], [M + 12 - r, my]], { close: true, fill: m.done ? '#ffffff' : MS, stroke: MS, w: 0.7 });
+        g.text(M + 19, my + msSize * 0.36, fit(m.title, msSize, nameW - 30), { size: msSize, color: m.done ? MUTED : '#3d2f8f' });
+      });
     });
     g.line(x0, scaleTop, x0, yBot, { stroke: '#9aa0aa', w: 0.6 });
 
     // bars and milestones, cut off at the edges of the period
     g.clip(x0, top, x1 - x0, yBot - top);
     const barH = big ? 11 : 10;
-    const barTop = (y) => (milestones ? y + rowH / 2 - barH / 2 + 2 : y + (rowH - barH) / 2);
+    // bar positions first: the dependency arrows go behind the bars
     const barPos = new Map();
     for (const p of rows) {
-      const y = rowY.get(p.id);
       if (!(p.start && p.end)) continue;
-      const tn = GANTT_TONES[ganttTone(p, today)];
       const bx = X(p.start),
         bw = Math.max(1.5, (diffDays(p.start, p.end) + 1) * k);
-      const by = barTop(y);
-      g.rect(bx, by, bw, barH, { fill: tn.fill, stroke: tn.stroke, w: 0.7, dash: tn.dash });
-      barPos.set(p.id, { x: bx, w: bw, y: by + barH / 2 });
-      // dates inside the bar when there is room
-      const vis0 = Math.max(bx, x0),
-        vis1 = Math.min(bx + bw, x1);
-      const lbl = `${dm(p.start)} – ${dm(p.end)}`;
-      if (vis1 - vis0 > textWidth(lbl, 6.4) + 8) g.text((vis0 + vis1) / 2, by + barH / 2 + 2.2, lbl, { size: 6.4, color: tn.text, anchor: 'middle' });
+      const by = groupY.get(p.id) + (mainH - barH) / 2;
+      barPos.set(p.id, { x: bx, w: bw, y: by + barH / 2, top: by });
     }
-    if (milestones) {
+    const drawBars = () => {
       for (const p of rows) {
-        const y = rowY.get(p.id);
-        const by = barTop(y);
-        const lanes = [[], []]; // above and below the bar: occupied [x0, x1]
-        const list = (p.milestones || []).filter((m) => isISO(m.date) && m.date >= from && m.date <= to).sort((a, b) => (a.date < b.date ? -1 : 1));
-        list.forEach((m, i) => {
-          const mx = X(m.date) + k / 2;
-          const r = big ? 3.6 : 3.2;
-          const cy = by + barH / 2;
-          g.path([[mx, cy - r], [mx + r, cy], [mx, cy + r], [mx - r, cy]], { close: true, fill: m.done ? '#ffffff' : MS, stroke: MS, w: 0.8 });
-          // label: above or below the bar; if the spot is taken, moved right behind the label in the way (up to
-          // 90 pt – the date in the label tells which diamond it belongs to); otherwise left out
-          const size = big ? 6.6 : 6;
-          const full = `${m.title} · ${dm(m.date)}`;
-          const color = m.done ? MUTED : '#4b3aa8';
-          const lx = mx - 2;
-          let best = null;
-          for (let li = 0; li < 2; li++) {
-            let start = lx;
-            for (let guard = 0; guard < 8; guard++) {
-              const txt = start + textWidth(full, size) > x1 - 2 ? fit(full, size, x1 - 2 - start) : full;
-              const tw = textWidth(txt, size);
-              const hit = lanes[li].filter(([a, b]) => start < b + 3 && start + tw > a - 3);
-              if (!hit.length) {
-                if (txt && (!best || start - lx < best.shift)) best = { li, start, txt, shift: start - lx };
-                break;
-              }
-              start = Math.max(...hit.map(([, b]) => b)) + 4;
-              if (start - lx > 90) break;
-            }
-          }
-          if (best) {
-            const ly = best.li === 0 ? by - 2.5 : by + barH + size + 1.5;
-            g.text(best.start, ly, best.txt, { size, color });
-            lanes[best.li].push([best.start, best.start + textWidth(best.txt, size)]);
-          }
-        });
+        const b = barPos.get(p.id);
+        if (!b) continue;
+        const tn = GANTT_TONES[ganttTone(p, today)];
+        g.rect(b.x, b.top, b.w, barH, { fill: tn.fill, stroke: tn.stroke, w: 0.7, dash: tn.dash });
+        // dates inside the bar when there is room
+        const vis0 = Math.max(b.x, x0),
+          vis1 = Math.min(b.x + b.w, x1);
+        const lbl = `${dm(p.start)} – ${dm(p.end)}`;
+        if (vis1 - vis0 > textWidth(lbl, 6.4) + 8) g.text((vis0 + vis1) / 2, b.top + barH / 2 + 2.2, lbl, { size: 6.4, color: tn.text, anchor: 'middle' });
       }
-    }
+    };
     // dependency arrows between projects on this page
     let arrowsDrawn = 0;
     if (deps) {
@@ -248,10 +251,30 @@ export function ganttPages(data, { projectIds, from, to, milestones = true, deps
         }
       }
     }
+    drawBars();
     // today
     if (today >= from && today <= to) {
       const tx = X(today) + k / 2;
       g.line(tx, top, tx, yBot, { stroke: TODAY, w: 0.9 });
+    }
+    // each milestone in its own row: a light guide line from the names to the diamond, the date beside it
+    for (const p of rows) {
+      const y = groupY.get(p.id);
+      msOf(p).forEach((m, j) => {
+        const my = y + mainH + j * msH + msH / 2;
+        if (my + msH / 2 > yBot + 0.5) return;
+        const mx = X(m.date) + k / 2;
+        const r = big ? 3.6 : 3.2;
+        g.line(x0, my, mx - r - 1, my, { stroke: '#d9dce3', w: 0.4, dash: [1, 1.6] });
+        g.path([[mx, my - r], [mx + r, my], [mx, my + r], [mx - r, my]], { close: true, fill: m.done ? '#ffffff' : MS, stroke: MS, w: 0.8 });
+        const lbl = dmy(m.date) + (m.done ? ' erledigt' : '');
+        const lw = textWidth(lbl, msSize);
+        const right = mx + r + 3 + lw < x1 - 2;
+        const tx = right ? mx + r + 3 : mx - r - 3 - lw;
+        // the row's background behind the date, so lines running through stay out of the way
+        g.rect(tx - 1.5, my - msSize * 0.62, lw + 3, msSize * 1.2, { fill: rows.indexOf(p) % 2 ? '#f7f8fa' : '#ffffff' });
+        g.text(tx, my + msSize * 0.36, lbl, { size: msSize, color: m.done ? MUTED : '#3d2f8f' });
+      });
     }
     g.unclip();
     if (today >= from && today <= to) {
