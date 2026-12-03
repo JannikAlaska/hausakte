@@ -11,6 +11,7 @@ import { projectContacts } from '../contacts.js';
 import { AiVerdict } from './econ.jsx';
 import { Btn, IconBtn, Field, TextInput, NumInput, Select, DateInput, Pill, Section, Drawer, Sheet, Empty, ConfirmBtn, Seg, ArchiveSection, useEmptyAtOpen, MoreFields, AutoText, DateChip, SelectChip } from './common.jsx';
 import { LinkedWith } from './links.jsx';
+import { GanttExportDialog } from './ganttexport.jsx';
 import { DecisionList, NewDecisionButton } from './decisions.jsx';
 import { decisions, decOf } from '../decisions.js';
 import { AiRunner, useAiAvailable, AiUnavailable } from './ai-ui.jsx';
@@ -194,6 +195,7 @@ const ZOOMS = { woche: 12, monat: 4, quartal: 1.6 };
 function Gantt({ data }) {
   const [zoom, setZoom] = useState(() => (typeof window !== 'undefined' && window.innerWidth <= 760 ? 'quartal' : 'monat'));
   const [drag, setDrag] = useState(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const wrapRef = useRef(null);
   const ppd = ZOOMS[zoom];
   const today = todayISO();
@@ -298,6 +300,8 @@ function Gantt({ data }) {
             { value: 'quartal', label: 'Quartale' },
           ]}
         />
+        <IconBtn icon="download" label="Zeitplan exportieren (PDF oder JPEG)" onClick={() => setExportOpen(true)} />
+        {exportOpen ? <GanttExportDialog data={data} onClose={() => setExportOpen(false)} /> : null}
         <span className="small muted">
           Balken ziehen verschiebt das Projekt, Ränder ändern Start und Ende.{hidden ? ` ${hidden} deaktivierte${hidden > 1 ? '' : 's'} Projekt${hidden > 1 ? 'e' : ''} unter „Liste“.` : ''}
         </span>

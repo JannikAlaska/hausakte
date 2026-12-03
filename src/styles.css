@@ -1131,6 +1131,15 @@ textarea.auto-text { display: block; resize: none; overflow: hidden; line-height
 .meet-derived li span { flex: 1; min-width: 0; }
 .meet-derived li.is-done span { text-decoration: line-through; color: var(--ink-3); }
 .meet-derived input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+.gx-pick-head { display: flex; gap: 12px; margin-bottom: 4px; }
+.gx-pick { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.gx-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.gx-row:hover { background: var(--surface-2); }
+.gx-row input { width: 16px; height: 16px; accent-color: var(--accent); }
+.gx-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.gx-dates { white-space: nowrap; }
+.gantt-export .seg { flex-wrap: wrap; }
+@media (max-width: 760px) { .gx-row { grid-template-columns: 20px minmax(0, 1fr); } .gx-dates { grid-column: 2; margin-top: -3px; } }
 .dep-links { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .dep-links li, .dep-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 13px; }
 .dep-add { border-style: dashed; background: var(--surface-2); margin-bottom: 8px; }
