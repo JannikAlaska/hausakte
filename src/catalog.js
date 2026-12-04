@@ -410,14 +410,38 @@ export const FIXTURE_KINDS = [
 export const fixtureKind = (k) => FIXTURE_KINDS.find((x) => x.key === k) || FIXTURE_KINDS[0];
 // how many switches and sockets a combination holds (1–5 each)
 const gang = (v) => Math.max(1, Math.min(5, Math.round(Number(v) || 1)));
-export const comboParts = (q) => ({ switches: gang(q?.switches ?? 1), sockets: gang(q?.sockets ?? 1) });
-// "3× Steckdose", "Schalter-Steckdosen-Kombi (1 Schalter, 2 Steckdosen)", "Deckenlampe"
+export const comboParts = (q) => {
+  const types = switchTypesOf(q);
+  return { switches: types.length ? gang(rockersOf(types)) : gang(q?.switches ?? 1), sockets: gang(q?.sockets ?? 1) };
+};
+// What one switch insert ("Einsatz") is; series and double two-way switches carry two rockers on one insert.
+export const SWITCH_TYPES = [
+  { key: 'wechsel', name: 'Aus-/Wechselschalter', short: 'Wechsel', abbr: 'W', rockers: 1 },
+  { key: 'kreuz', name: 'Kreuzschalter', short: 'Kreuz', abbr: 'K', rockers: 1 },
+  { key: 'serie', name: 'Serienschalter', short: 'Serie', abbr: 'S', rockers: 2 },
+  { key: 'doppelwechsel', name: 'Doppelwechselschalter', short: 'Doppelwechsel', abbr: 'DW', rockers: 2 },
+  { key: 'taster', name: 'Taster', short: 'Taster', abbr: 'T', rockers: 1 },
+];
+export const switchType = (key) => SWITCH_TYPES.find((t) => t.key === key) || null;
+// the inserts of a switch or combination whose type is known ([] when none was set)
+export const switchTypesOf = (q) => (q && (q.kind === 'schalter' || fixtureKind(q.kind).combo) && Array.isArray(q.switchTypes) ? q.switchTypes.filter((k) => switchType(k)) : []);
+// number of rockers (switching functions) of these inserts
+export const rockersOf = (types) => types.reduce((n, k) => n + (switchType(k)?.rockers || 1), 0);
+// "Kreuz + Serie" (short) or "Kreuzschalter + Serienschalter"
+export const switchTypesText = (q, long = false) =>
+  switchTypesOf(q)
+    .map((k) => (long ? switchType(k).name : switchType(k).short))
+    .join(' + ');
+
+// "3× Steckdose", "Schalter-Steckdosen-Kombi (1 Schalter, 2 Steckdosen)", "Lichtschalter (Kreuzschalter + Serienschalter)", "Deckenlampe"
 export function fixtureLabel(q) {
   const k = fixtureKind(q?.kind);
+  const types = switchTypesText(q, true);
   if (k.combo) {
     const { switches, sockets } = comboParts(q);
-    return `Schalter-Steckdosen-Kombi (${switches} Schalter, ${sockets} Steckdose${sockets === 1 ? '' : 'n'})`;
+    return `Schalter-Steckdosen-Kombi (${types || `${switches} Schalter`}, ${sockets} Steckdose${sockets === 1 ? '' : 'n'})`;
   }
+  if (types) return `${k.name} (${types})`;
   return `${q?.count > 1 ? q.count + '× ' : ''}${k.name}`;
 }
 // lamps sit on the ceiling

@@ -3,7 +3,7 @@
 // connection as its symbol (lamps red, switches green, sockets/connections blue) with the number of gangs and
 // the height above the floor; a legend, a summary per room and optionally a list of all connections.
 import { add, mul, sub, norm, perp, dist, labelPoint, bbox, pointInPoly, segIntersect } from './geometry.js';
-import { fixtureKind, comboParts } from './catalog.js';
+import { fixtureKind, comboParts, SWITCH_TYPES, switchType, switchTypesOf } from './catalog.js';
 import { roomArea, sortFloors } from './metrics.js';
 import { statusShown, roomDims } from './focus.js';
 import { furnCorners } from './furniture.js';
@@ -41,10 +41,15 @@ const fmtH = (z) => `${fmtFixed(z ?? 0, 2)} m`;
 function shortLabel(q) {
   const k = fixtureKind(q.kind);
   const parts = [];
+  // switch types as short letters per insert: "K/S", at a combination "K/W+1"
+  const ab = switchTypesOf(q)
+    .map((t) => switchType(t).abbr)
+    .join('/');
   if (k.combo) {
     const c = comboParts(q);
-    parts.push(`${c.switches}+${c.sockets}`);
-  } else if ((q.count || 1) > 1) parts.push(`${q.count}×`);
+    parts.push(ab ? `${ab}+${c.sockets}` : `${c.switches}+${c.sockets}`);
+  } else if (ab) parts.push(ab);
+  else if ((q.count || 1) > 1) parts.push(`${q.count}×`);
   if (q.kind === 'netzwerk') parts.unshift('LAN');
   // ceiling lamps hang from the ceiling, no height needed
   if (!(q.kind === 'lampe' && q.rot == null)) parts.push(fmtH(q.z));
@@ -469,6 +474,13 @@ function drawLegend(g, box, floor, points, notes = false, footnotes = []) {
     g.text(x + textWidth('Bezeichnung ', 6.6, true), y + 33, footnotes.length ? 'und Notiz · [1] = ganz unter „Notizen“' : 'und Notiz des Anschlusses', { size: 6.6, color: NOTE });
     y += 9;
   }
+  // the letters of the switch types used on this plan
+  const typed = SWITCH_TYPES.filter((t) => points.some((q) => switchTypesOf(q).includes(t.key)));
+  if (typed.length) {
+    const lines = wrapText(`Schalterart: ${typed.map((t) => `${t.abbr} = ${t.short}`).join(' · ')}`, 6.6, box.w, 2);
+    lines.forEach((l, i) => g.text(x, y + 33 + i * 9, l, { size: 6.6, color: MUTED }));
+    y += 9 * lines.length;
+  }
   y += 36;
 
   // summary per room
@@ -558,10 +570,13 @@ function listRows(floor, opts, room = null) {
     const r = roomOfPoint(floor, q);
     if (room && r?.id !== room.id) continue;
     const c = k.combo ? comboParts(q) : null;
+    const types = switchTypesOf(q)
+      .map((t) => switchType(t).short)
+      .join(' + ');
     rows.push({
       room: r?.name || 'ohne Raum',
       kind: k.combo ? 'Schalter + Steckdose' : k.name,
-      count: c ? `${c.switches} Schalter, ${c.sockets} Steckdose${c.sockets === 1 ? '' : 'n'}` : (q.count || 1) > 1 ? `${q.count}-fach` : '1',
+      count: c ? `${types || `${c.switches} Schalter`}, ${c.sockets} Steckdose${c.sockets === 1 ? '' : 'n'}` : types || ((q.count || 1) > 1 ? `${q.count}-fach` : '1'),
       height: q.kind === 'lampe' && q.rot == null ? 'Decke' : fmtH(q.z),
       label: fixtureNote(q).label,
       status: STATUS_NAMES[q.status || 'bestand'] || q.status,

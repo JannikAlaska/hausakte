@@ -6,7 +6,7 @@ import { roomFocus, roomDims, inwardNormal, statusShown, inRoom } from '../focus
 import { PlanPhotoSpots, PlanSpotProps, spotBusy } from './photos.jsx';
 import { photoDocs, deleteSpot } from '../photos.js';
 import { downscaleImage, fileAllowed } from './documents.jsx';
-import { ROOM_TYPES, roomType, ROOM_COLORS, LINE_KINDS, LINE_ZONES, lineKind, FIXTURE_KINDS, fixtureKind, fixtureZ, comboParts, fixtureLabel, WALL_BUILDS, wallBuild } from '../catalog.js';
+import { ROOM_TYPES, roomType, ROOM_COLORS, LINE_KINDS, LINE_ZONES, lineKind, FIXTURE_KINDS, fixtureKind, fixtureZ, comboParts, fixtureLabel, SWITCH_TYPES, switchType, switchTypesOf, rockersOf, switchTypesText, WALL_BUILDS, wallBuild } from '../catalog.js';
 import { DocList, UploadButton } from './documents.jsx';
 import { ADJ } from '../heat.js';
 import { ROOF_TYPES, autoRoofBase, sectionGeometry } from '../roof.js';
@@ -1824,7 +1824,7 @@ function PlanPoints({ points, sel, px, faded, editId, newId }) {
         const r = px(9.5);
         return (
           <g key={q.id} transform={`translate(${q.x},${q.y})`} opacity={q.status === 'stillgelegt' ? 0.5 : 1} className={faded?.(q) ? 'is-faded' : undefined}>
-            <title>{`${q.label ? q.label + ' · ' : ''}${k.combo ? fixtureLabel(q) : `${k.name}${q.count > 1 ? ` (${q.count}-fach)` : ''}`} · ${fmtFixed(q.z ?? 0, 2)} m`}</title>
+            <title>{`${q.label ? q.label + ' · ' : ''}${k.combo || switchTypesOf(q).length ? fixtureLabel(q) : `${k.name}${q.count > 1 ? ` (${q.count}-fach)` : ''}`} · ${fmtFixed(q.z ?? 0, 2)} m`}</title>
             {isSel ? <circle r={r + px(4)} fill={hl} fillOpacity="0.25" /> : null}
             {q.id === editId ? <circle r={r + px(7)} fill="none" stroke={hl} strokeWidth={px(1.6)} strokeDasharray={`${px(4)} ${px(3)}`} /> : null}
             <circle r={r} fill="var(--surface)" stroke={isSel ? hl : k.color} strokeWidth={px(isSel ? 2.4 : 1.8)} strokeDasharray={q.status === 'geplant' ? `${px(3)} ${px(2)}` : undefined} />
@@ -1894,17 +1894,53 @@ function FixtureHeight({ kind, z, floor, onChange }) {
   );
 }
 
-// switches and sockets of a combination, each 1–5
-function ComboCounts({ value, onChange }) {
+// switches and sockets of a combination, each 1–5; with switch types set, the switches follow from them
+function ComboCounts({ value, onChange, lockSwitches = false }) {
   return (
     <div className="grid2">
-      <Field label="Schalter" hint="oben im Rahmen">
-        <NumInput value={value.switches} onChange={(v) => v >= 1 && v <= 5 && onChange({ ...value, switches: Math.round(v) })} digits={0} min={1} max={5} />
+      <Field label="Schalter" hint={lockSwitches ? 'aus der Schalterart' : 'oben im Rahmen'}>
+        {lockSwitches ? (
+          <div className="fx-fixed">{value.switches}</div>
+        ) : (
+          <NumInput value={value.switches} onChange={(v) => v >= 1 && v <= 5 && onChange({ ...value, switches: Math.round(v) })} digits={0} min={1} max={5} />
+        )}
       </Field>
       <Field label="Steckdosen" hint="direkt darunter">
         <NumInput value={value.sockets} onChange={(v) => v >= 1 && v <= 5 && onChange({ ...value, sockets: Math.round(v) })} digits={0} min={1} max={5} />
       </Field>
     </div>
+  );
+}
+
+// The inserts of a switch or combination, top to bottom: what each one is (Wechsel-, Kreuz-, Serienschalter …).
+// count: the switches set so far, used for the first suggestion
+function SwitchTypesField({ value, onChange, count = 1 }) {
+  const opts = SWITCH_TYPES.map((t) => ({ value: t.key, label: t.name }));
+  const rockers = rockersOf(value);
+  return (
+    <Field label="Schalterart" hint={value.length ? `${value.length} ${value.length === 1 ? 'Einsatz' : 'Einsätze'} · ${rockers} ${rockers === 1 ? 'Wippe' : 'Wippen'}` : 'Welche Schalter-Einsätze hier sitzen, z. B. Wechsel- oder Kreuzschalter'}>
+      {value.length ? (
+        <div className="stack" style={{ gap: 6 }}>
+          {value.map((key, i) => (
+            <div key={i} className="hstack" style={{ gap: 6 }}>
+              <Select value={key} onChange={(v) => onChange(value.map((x, j) => (j === i ? v : x)))} options={opts} aria-label={`Einsatz ${i + 1}`} style={{ flex: 1, minWidth: 0 }} />
+              <IconBtn icon="x" label={`Einsatz ${i + 1} entfernen`} onClick={() => onChange(value.filter((_, j) => j !== i))} />
+            </div>
+          ))}
+          <div>
+            <Btn small icon="plus" onClick={() => onChange([...value, 'wechsel'])}>
+              Einsatz
+            </Btn>
+          </div>
+        </div>
+      ) : (
+        <div>
+          <Btn small icon="plus" onClick={() => onChange(Array.from({ length: Math.max(1, count) }, () => 'wechsel'))}>
+            Schalterart angeben
+          </Btn>
+        </div>
+      )}
+    </Field>
   );
 }
 
@@ -2014,6 +2050,9 @@ function FixtureProps({ pt, floor, data, mutate, onDelete }) {
   const k = fixtureKind(pt.kind);
   const room = roomOfPoint(floor, pt);
   const photos = Object.values(data.documents || {}).filter((d) => d.lineId === pt.id);
+  // switch types decide the number of switches (rockers); none set: the count stays as it was
+  const types = switchTypesOf(pt);
+  const setTypes = (list) => set(list.length ? { switchTypes: list, ...(k.combo ? { switches: Math.min(5, rockersOf(list)) } : { count: rockersOf(list) }) } : { switchTypes: undefined });
   return (
     <div className="stack">
       <div className="spread">
@@ -2030,12 +2069,13 @@ function FixtureProps({ pt, floor, data, mutate, onDelete }) {
         <TextInput id={'pt-label-' + pt.id} value={pt.label} onChange={(v) => set({ label: v })} placeholder={{ steckdose: 'z. B. Herd, Waschmaschine, Außensteckdose', schalter: 'z. B. Serienschalter Flur', kombi: 'z. B. Eingang Wohnzimmer, neben der Tür', lampe: 'z. B. Esstisch', netzwerk: 'z. B. LAN 2× Cat7', wasser: 'z. B. Waschtisch, Außenhahn', gas: 'z. B. Herd, Therme' }[pt.kind]} />
       </Field>
       <FixtureHeight kind={pt.kind} z={pt.z ?? 0} floor={floor} onChange={(z) => set({ z })} />
-      {k.multi ? (
+      {k.multi && !(pt.kind === 'schalter' && types.length) ? (
         <Field label="Anzahl" hint="Mehrfachdose">
           <NumInput value={pt.count || 1} onChange={(v) => v >= 1 && set({ count: Math.round(v) })} digits={0} min={1} max={12} />
         </Field>
       ) : null}
-      {k.combo ? <ComboCounts value={comboParts(pt)} onChange={(c) => set(c)} /> : null}
+      {k.combo ? <ComboCounts value={comboParts(pt)} onChange={(c) => set(c)} lockSwitches={types.length > 0} /> : null}
+      {pt.kind === 'schalter' || k.combo ? <SwitchTypesField value={types} count={k.combo ? comboParts(pt).switches : pt.count || 1} onChange={setTypes} /> : null}
       <Field label="Zustand">
         <Seg small value={pt.status || 'bestand'} onChange={(v) => set({ status: v })} options={LINE_STATUS} />
       </Field>
@@ -2942,12 +2982,21 @@ function roomFixtureCounts(floor, room, filter) {
   // one group per kind and size: "Steckdose 3-fach", "Steckdose einfach", "Schalter + Steckdose (1 + 2)" …
   const by = new Map();
   const tot = { sockets: 0, switches: 0, lamps: 0, net: 0, water: 0, gas: 0 };
+  // switch inserts by type ("2× Kreuzschalter") and the switches without a type
+  const inserts = new Map();
+  let untyped = 0;
   for (const q of pts) {
     const k = fixtureKind(q.kind);
     const c = k.combo ? comboParts(q) : null;
     const size = k.multi ? Math.max(1, q.count || 1) : 1;
-    const key = c ? `${k.key}:${c.switches}+${c.sockets}` : `${k.key}:${size}`;
-    const e = by.get(key) || { key, kind: k, order: FIXTURE_KINDS.indexOf(k), size, combo: c, n: 0 };
+    const types = switchTypesOf(q);
+    if (q.kind === 'schalter' || c) {
+      for (const t of types) inserts.set(t, (inserts.get(t) || 0) + 1);
+      if (!types.length) untyped += c ? c.switches : size;
+    }
+    const tk = types.length ? ':' + types.join('+') : '';
+    const key = (c ? `${k.key}:${c.switches}+${c.sockets}` : `${k.key}:${size}`) + tk;
+    const e = by.get(key) || { key, kind: k, order: FIXTURE_KINDS.indexOf(k), size, combo: c, types, n: 0 };
     e.n++;
     by.set(key, e);
     if (c) {
@@ -2961,12 +3010,17 @@ function roomFixtureCounts(floor, room, filter) {
     else if (q.kind === 'gas') tot.gas += 1;
   }
   const list = [...by.values()].sort((a, b) => a.order - b.order || (a.combo && b.combo ? b.combo.sockets + b.combo.switches - (a.combo.sockets + a.combo.switches) : b.size - a.size));
-  return { list, tot, n: pts.length };
+  const ins = SWITCH_TYPES.filter((t) => inserts.has(t.key)).map((t) => ({ type: t, n: inserts.get(t.key) }));
+  return { list, tot, n: pts.length, inserts: ins, untyped };
 }
+// "2× Doppelwechselschalter, 2× Kreuzschalter" (+ "3 Schalter ohne Schalterart")
+const insertsText = (c) => [...c.inserts.map((e) => `${e.n}× ${e.type.name}`), ...(c.inserts.length && c.untyped ? [`${c.untyped} Schalter ohne Schalterart`] : [])].join(', ');
 // "Steckdose 3-fach", "Lichtschalter einfach", "Schalter + Steckdose" (+ "1 Schalter, 2 Steckdosen")
 const UNIT = { steckdose: ['Steckdose', 'Steckdosen'], schalter: ['Schalter', 'Schalter'], netzwerk: ['Anschluss', 'Anschlüsse'] };
 function groupLabel(e) {
-  if (e.combo) return { name: e.kind.name, note: `${e.combo.switches} Schalter, ${e.combo.sockets} Steckdose${e.combo.sockets === 1 ? '' : 'n'}` };
+  const types = (e.types || []).map((k) => switchType(k).short).join(' + ');
+  if (e.combo) return { name: e.kind.name, note: `${types || `${e.combo.switches} Schalter`}, ${e.combo.sockets} Steckdose${e.combo.sockets === 1 ? '' : 'n'}` };
+  if (types) return { name: e.kind.name, note: types };
   if (!e.kind.multi) return { name: e.kind.name, note: '' };
   const u = UNIT[e.kind.key] || ['', ''];
   return { name: `${e.kind.name} ${e.size === 1 ? 'einfach' : `${e.size}-fach`}`, note: e.size > 1 ? `= ${e.n * e.size} ${u[1]}` : '' };
@@ -2975,7 +3029,7 @@ const breakdown = (c) =>
   c.list
     .map((e) => {
       const g = groupLabel(e);
-      return `${e.n}× ${g.name}${e.combo ? ` (${g.note})` : ''}`;
+      return `${e.n}× ${g.name}${e.combo || e.types?.length ? ` (${g.note})` : ''}`;
     })
     .join(', ');
 const TOTALS = [
@@ -2993,7 +3047,7 @@ function RoomFixtures({ floor, room, filter = 'alle', compact = false }) {
   const c = roomFixtureCounts(floor, room, filter);
   if (compact)
     return c.n ? (
-      <span className="room-fx-chips" title={`Anschlüsse (${FILTER_LABEL[filter] || FILTER_LABEL.alle}): ${totalText(c.tot)} – ${breakdown(c)}`}>
+      <span className="room-fx-chips" title={`Anschlüsse (${FILTER_LABEL[filter] || FILTER_LABEL.alle}): ${totalText(c.tot)} – ${breakdown(c)}${c.inserts.length ? ` – Schalter-Einsätze: ${insertsText(c)}` : ''}`}>
         {TOTALS.filter((x) => c.tot[x.key]).map((x) => (
           <span key={x.key} className="room-fx-chip">
             <Icon name={x.icon} size={13} />
@@ -3027,6 +3081,11 @@ function RoomFixtures({ floor, room, filter = 'alle', compact = false }) {
           <p className="small room-fx-total">
             <b>Gesamt:</b> {totalText(c.tot)}
           </p>
+          {c.inserts.length ? (
+            <p className="small room-fx-total">
+              <b>Schalter-Einsätze:</b> {insertsText(c)}
+            </p>
+          ) : null}
         </>
       ) : (
         <p className="small muted">{filter === 'alle' ? 'Noch keine Anschlüsse eingezeichnet.' : `Keine Anschlüsse (${FILTER_LABEL[filter]}).`}</p>

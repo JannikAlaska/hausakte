@@ -8,7 +8,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { outerOutline, outlineFromWalls, pointInPoly, labelPoint, polyCentroid, polyArea, norm, sub, perp, offsetPolygon, bbox, planarFaces, wallSegs, distToPolyEdges, distToSeg } from './geometry.js';
 import { roofModel, sectionClipPlanes, pvPotential, sectionGeometry } from './roof.js';
 import { pvSelection } from './pv.js';
-import { roomType, projectKind, status as statusOf, ROOM_COLORS, lineKind, fixtureKind, comboParts } from './catalog.js';
+import { roomType, projectKind, status as statusOf, ROOM_COLORS, lineKind, fixtureKind, comboParts, switchTypesOf, switchType } from './catalog.js';
 import { sortFloors, roomArea, isDone } from './metrics.js';
 import { sunPosition, sunVector, yearSteps, poa, houseGeo, shadeColor } from './solar.js';
 import { fmtFixed, fmtDayMonth, todayISO, escapeHtml } from './util.js';
@@ -242,8 +242,10 @@ export function fixtureMesh(q) {
     // switches on top (two per gang, side by side like a series switch), each socket in its own gang right
     // below, all in one vertical frame; the group sits at the height of the top switch
     const { switches, sockets } = comboParts(q);
-    const gangs = [];
-    for (let left = switches; left > 0; left -= 2) gangs.push({ type: 'switch', rockers: Math.min(2, left) });
+    // with switch types: one gang per insert (series and double two-way switches with two rockers)
+    const types = switchTypesOf(q);
+    const gangs = types.map((t) => ({ type: 'switch', rockers: switchType(t).rockers }));
+    if (!types.length) for (let left = switches; left > 0; left -= 2) gangs.push({ type: 'switch', rockers: Math.min(2, left) });
     for (let i = 0; i < sockets; i++) gangs.push({ type: 'socket' });
     const step = 0.105;
     const n = gangs.length;
@@ -252,14 +254,15 @@ export function fixtureMesh(q) {
     grp.add(frame);
     gangs.forEach((gg, i) => grp.add(gangInsert(gg.type, 0, -step * i, mat.opacity, gg.rockers)));
   } else {
-    const n = Math.max(1, Math.min(6, q.count || 1));
+    const types = q.kind === 'schalter' ? switchTypesOf(q) : [];
+    const n = types.length ? Math.min(6, types.length) : Math.max(1, Math.min(6, q.count || 1));
     // drawn a bit larger than real (8 cm) so they stay visible in the house view
     const w = 0.12 * n - 0.015 * (n - 1);
     const plate = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, 0.03), mat);
     plate.position.z = 0.015;
     grp.add(plate);
     if (q.kind === 'steckdose' || q.kind === 'schalter')
-      for (let i = 0; i < n; i++) grp.add(gangInsert(q.kind === 'schalter' ? 'switch' : 'socket', -w / 2 + 0.06 + i * 0.105, 0, mat.opacity));
+      for (let i = 0; i < n; i++) grp.add(gangInsert(q.kind === 'schalter' ? 'switch' : 'socket', -w / 2 + 0.06 + i * 0.105, 0, mat.opacity, types[i] ? switchType(types[i]).rockers : 1));
     if (q.kind === 'wasser' || q.kind === 'gas') {
       const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.16, 8), mat);
       spout.rotation.x = Math.PI / 2;
