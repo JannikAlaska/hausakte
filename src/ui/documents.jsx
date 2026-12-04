@@ -8,6 +8,7 @@ import { AiRunner } from './ai-ui.jsx';
 import { toast, go, openDrawer, useUI, setUI } from './state.js';
 import { DOC_TYPES } from '../catalog.js';
 import { saveTextFile } from '../native.js';
+import { saveFileStatus } from '../download.js';
 import { putDoc, updateDoc, deleteDoc, getAssets, fileUrl, getState, exportData, clearAll, loadDataset, clearOfflineCopy } from '../store.js';
 import { aiReadImage } from '../ai.js';
 import { isSupabaseMode, supa, signOut, updatePassword, listMembers, listInvites, createInvite, deleteInvite, authErrorText, MIN_PW } from '../supa.js';
@@ -314,6 +315,16 @@ function DocAi({ doc, data }) {
   );
 }
 
+// a file kept inside the document itself (data: URL) as a Blob - browsers refuse to open data: links in a new tab
+function dataUrlBlob(u) {
+  const i = u.indexOf(',');
+  const mime = u.slice(5, i).split(';')[0] || 'application/octet-stream';
+  const bin = atob(u.slice(i + 1));
+  const bytes = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+  return new Blob([bytes], { type: mime });
+}
+
 function DocCard({ doc, data, compact, onOpen }) {
   const [open, setOpen] = useState(false);
   const url = fileUrl(doc);
@@ -328,10 +339,23 @@ function DocCard({ doc, data, compact, onOpen }) {
   const typeName = DOC_TYPES.find((t) => t.key === doc.type)?.name || 'Dokument';
   const missing = !doc.assetId && !doc.dataUrl;
   const openIt = () => isImg && onOpen(doc);
+  // files kept in the document (e.g. a parts list put here by the assistant) are saved or shared instead
+  const inline = !isImg && !doc.assetId && !!doc.dataUrl;
+  const saveInline = async () => {
+    try {
+      const blob = dataUrlBlob(doc.dataUrl);
+      const st = await saveFileStatus(doc.name, doc.contentType || blob.type, blob);
+      if (st === 'failed') toast('Datei konnte nicht gespeichert werden.', 'err');
+      else if (st === 'old-app') toast('Deine Android-App ist zu alt für diese Datei – lade die neue App.', 'warn', 6000);
+      else if (st === 'tap') toast('Tippe noch einmal auf die Datei, um sie zu teilen oder zu sichern.');
+    } catch {
+      toast('Datei konnte nicht geöffnet werden.', 'err');
+    }
+  };
   const thumb = isImg && url ? <img src={url} alt="" loading="lazy" /> : <Icon name="file" size={26} />;
   const Opener = ({ className, style, children }) =>
-    isImg || !url ? (
-      <button className={className} style={{ border: 0, padding: 0, ...style }} onClick={openIt} aria-label={`${doc.name} öffnen`}>
+    isImg || !url || inline ? (
+      <button className={className} style={{ border: 0, padding: 0, ...style }} onClick={inline ? saveInline : openIt} aria-label={`${doc.name} ${inline ? 'speichern' : 'öffnen'}`}>
         {children}
       </button>
     ) : (

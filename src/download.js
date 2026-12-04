@@ -32,6 +32,16 @@ async function shareFiles(list) {
 
 // -> 'saved' | 'cancelled' | 'failed' | 'old-app' (Android app before 1.0.4, cannot save images) |
 //    'tap' (iPhone/iPad: needs one more tap to open the share sheet). Shows its own messages.
+// Browsers may drop a download name with umlauts and save the file as "download": ä -> ae, ß -> ss, other
+// characters outside ASCII -> "_" (the share sheet and the Android app keep the original name)
+const UMLAUT = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss' };
+export const asciiName = (name) =>
+  String(name)
+    .replace(/[äöüÄÖÜß]/g, (c) => UMLAUT[c])
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]/g, '_');
+
 export async function saveFileStatus(name, mime, data, { share = true, quiet = false } = {}) {
   const binary = typeof Blob !== 'undefined' && data instanceof Blob;
   const dl = window.claude?.use ? await window.claude.use('downloads').catch(() => null) : null;
@@ -60,7 +70,7 @@ export async function saveFileStatus(name, mime, data, { share = true, quiet = f
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(binary ? data : new Blob([data], { type: mime }));
-  a.download = name;
+  a.download = asciiName(name);
   document.body.appendChild(a);
   a.click();
   a.remove();
