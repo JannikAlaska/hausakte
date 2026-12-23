@@ -709,6 +709,28 @@ Format:
   return sample.json(prompt, { images: [file], modelTier: 'default', signal: opts.signal, cache: false });
 }
 
+// ---------- page outline for scans ----------
+// Only where the sheet lies in the photo, never its content: the scan is computed from the photo's own pixels.
+export async function aiPageOutline(image, w, h, opts = {}) {
+  const sample = await getSample();
+  if (!sample) throw { code: 'not_granted' };
+  const lim = await getLimits();
+  if (!lim?.images) throw { code: 'images_unavailable' };
+  const prompt = `Das Bild ist ${w} × ${h} Pixel groß und zeigt ein fotografiertes Dokument (z. B. Rechnung, Brief, Lieferschein, Kassenbon), das auf einer Unterlage liegt oder gehalten wird. Bestimme nur, wo das Blatt im Bild liegt – lies keinen Inhalt aus.
+- corners: die vier Ecken des Blatts als [x, y] in Pixeln dieses Bildes (x von links, y von oben, ganze Zahlen) in der Reihenfolge oben links, oben rechts, unten rechts, unten links – bezogen auf die Leserichtung der Schrift, nicht auf die Bildkanten. Liegt das Dokument quer oder auf dem Kopf, ist „oben links“ die Ecke, an der der Text beginnt.
+- mids: je ein Punkt genau auf der Mitte jeder Blattkante in der Reihenfolge oben, rechts, unten, links; bei gewölbtem oder geknicktem Papier dort, wo die Kante wirklich verläuft.
+- Die Punkte liegen genau auf dem Rand des Papiers, nicht auf dem Rand des Drucks.
+- Ist eine Ecke abgeschnitten oder verdeckt (z. B. von einem Finger), schätze ihre Lage aus dem Verlauf der beiden Kanten; sie darf dann außerhalb des Bildes liegen.
+- Mehrere Blätter: nimm das vorderste, größte.
+- flat: true, wenn das Bild schon ein Scan, ein PDF-Ausdruck oder ein Screenshot ist (das Blatt füllt das Bild gerade aus, keine Unterlage zu sehen).
+- found: false, wenn kein Dokument zu sehen ist.
+- format: A4, A5, Kassenbon, DIN-lang oder sonstiges.
+Antworte ausschließlich mit gültigem JSON ohne Erklärtext.
+Format:
+{"found":true,"flat":false,"corners":[[x,y],[x,y],[x,y],[x,y]],"mids":[[x,y],[x,y],[x,y],[x,y]],"format":"A4"}`;
+  return sample.json(prompt, { images: [image], modelTier: 'default', signal: opts.signal, cache: false });
+}
+
 // ---------- invoices ----------
 export async function aiReadInvoice(files, d, opts = {}) {
   const all = Array.isArray(files) ? files : [files];

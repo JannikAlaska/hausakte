@@ -12,8 +12,9 @@ import { addCost } from '../actions.js';
 import { contactTitle } from '../contacts.js';
 import {
   INV_STATUS, INV_KINDS, invOf, invTotal, invPaid, invOpen, isOverdue, invVendor, invTitle, invoiceDocs, invoiceSums, setInvoice, setInvoiceStatus,
-  createInvoice, invoicePatch, contactFromInvoice, pagesOf,
+  createInvoice, invoicePatch, contactFromInvoice, pagesOf, shownPage, isPhotoPage, pageKey, docAssetIds,
 } from '../invoices.js';
+import { ScanBar, ScanEditor, ScanBatch, scanInBackground } from './scan.jsx';
 import { fmtDate, fmtDayMonth, todayISO, uid, diffDays, isISO } from '../util.js';
 import { TaxSection } from './tax.jsx';
 import { PayerSection, PayerTotals, payerLine } from './payers.jsx';
@@ -72,13 +73,19 @@ export async function captureInvoice(pages, { projectId = null, ai = true, open 
   await uploadFiles([pages[0]], { type: 'rechnung', projectId, ids, silent: true, name: multi ? `Rechnung (${pages.length} Seiten)` : undefined });
   const id = ids[0];
   if (!id) return null;
+  const files = new Map([[pageKey(getState().documents[id]), pages[0]]]);
   const extra = [];
   for (const f of pages.slice(1)) {
     const st = await storeFile(f);
-    if (st) extra.push(st);
+    if (st) {
+      extra.push(st);
+      files.set(pageKey(st), f);
+    }
   }
   updateDoc('documents', id, (d) => ({ ...d, autoName: true, pages: extra, inv: { status: 'offen', items: [], ...(d.inv || {}) } }), 50);
   if (ai) readInto(id, pages);
+  // photos are also kept as scans; the AI above reads the photos themselves
+  if (ai && pages.some((f) => f.type.startsWith('image/'))) scanInBackground(id, files);
   else toast(multi ? `Rechnung mit ${1 + extra.length} Seiten abgelegt` : 'Rechnung abgelegt');
   if (open) openDrawer({ type: 'invoice', id });
   return id;
@@ -116,14 +123,19 @@ export async function rereadInvoice(d) {
   }
 }
 
-async function addPages(d, files) {
+async function addPages(d, files, { ai = false } = {}) {
   const added = [];
+  const byKey = new Map();
   for (const f of files) {
     const st = await storeFile(f);
-    if (st) added.push(st);
+    if (st) {
+      added.push(st);
+      byKey.set(pageKey(st), f);
+    }
   }
   if (!added.length) return;
   updateDoc('documents', d.id, (x) => (x.assetId || x.dataUrl ? { ...x, pages: [...(x.pages || []), ...added] } : { ...x, ...added[0], noFile: false, pages: [...(x.pages || []), ...added.slice(1)] }), 50);
+  if (ai && files.some((f) => f.type.startsWith('image/'))) scanInBackground(d.id, byKey);
   toast(added.length === 1 ? 'Seite hinzugefügt – mit „Neu auslesen“ liest die KI alle Seiten.' : `${added.length} Seiten hinzugefügt – mit „Neu auslesen“ liest die KI alle Seiten.`, 'ok', 5000);
 }
 
@@ -131,16 +143,15 @@ async function removePage(d, k) {
   const pages = pagesOf(d);
   const pg = pages[k];
   if (!pg) return;
-  if (pg.assetId) {
-    const a = await getAssets();
+  const a = await getAssets();
+  for (const id of [pg.assetId, pg.scan?.assetId].filter(Boolean))
     try {
-      await a?.delete(pg.assetId);
+      await a?.delete(id);
     } catch {}
-  }
   const rest = pages.filter((_, j) => j !== k);
   updateDoc('documents', d.id, (x) => {
     const [first, ...more] = rest;
-    return { ...x, assetId: first?.assetId || null, dataUrl: first?.dataUrl || undefined, contentType: first?.contentType || x.contentType, noFile: !first, pages: more };
+    return { ...x, assetId: first?.assetId || null, dataUrl: first?.dataUrl || undefined, contentType: first?.contentType || x.contentType, scan: first?.scan, noFile: !first, pages: more };
   }, 50);
 }
 
@@ -257,7 +268,7 @@ const statusText = (d) => (isOverdue(d) ? 'Überfällig' : INV_STATUS.find((s) =
 export function InvoiceRow({ d, data, showProject }) {
   const busy = useReading().get(d.id);
   const i = invOf(d);
-  const url = fileUrl(d);
+  const url = fileUrl(shownPage(pagesOf(d)[0]));
   const isImg = (d.contentType || '').startsWith('image/');
   const days = isISO(i.due) ? diffDays(todayISO(), i.due) : null;
   const p = d.projectId ? data.projects?.[d.projectId] : null;
@@ -358,6 +369,7 @@ export function InvoicesPanel({ data }) {
       <InvoiceCapture />
       {all.length ? (
         <>
+          <ScanBatch list={all} />
           <SumStrip list={all} />
           <PayerTotals list={all.filter((d) => proj === 'alle' || (proj === 'none' ? !d.projectId : d.projectId === proj))} />
           <div className="inv-filters">
@@ -451,7 +463,7 @@ function Items({ d }) {
 }
 
 // all pages of the invoice: open, add (camera or gallery), remove
-function InvoicePages({ d }) {
+function InvoicePages({ d, original, onEdit, ai }) {
   const cam = useRef(null);
   const gal = useRef(null);
   const pages = pagesOf(d);
@@ -459,7 +471,7 @@ function InvoicePages({ d }) {
   const add = (e) => {
     const f = [...e.target.files].filter((x) => x.type.startsWith('image/') || x.type === 'application/pdf');
     e.target.value = '';
-    if (f.length) addPages(d, f);
+    if (f.length) addPages(d, f, { ai });
   };
   return (
     <div className="inv-pages-strip">
@@ -470,7 +482,7 @@ function InvoicePages({ d }) {
       </span>
       <div className="inv-pages">
         {pages.map((pg, k) => {
-          const url = fileUrl(pg);
+          const url = fileUrl(shownPage(pg, original));
           const img = (pg.contentType || '').startsWith('image/');
           return (
             <div key={k} className="inv-page">
@@ -481,6 +493,11 @@ function InvoicePages({ d }) {
               {pages.length > 1 ? (
                 <button type="button" className="inv-page-x" aria-label={`Seite ${k + 1} entfernen`} onClick={() => removePage(d, k)}>
                   <Icon name="x" size={13} />
+                </button>
+              ) : null}
+              {isPhotoPage(pg) ? (
+                <button type="button" className="inv-page-crop" aria-label={`Blattkanten von Seite ${k + 1} anpassen`} title="Blattkanten anpassen" onClick={() => onEdit(k)}>
+                  <Icon name="crop" size={13} />
                 </button>
               ) : null}
             </div>
@@ -504,6 +521,8 @@ export function InvoiceDrawer({ data, drawer }) {
   const busy = useReading().get(drawer.id);
   const avail = useAiAvailable();
   const fileRef = useRef(null);
+  const [original, setOriginal] = useState(false); // show the photo instead of the scan
+  const [edit, setEdit] = useState(null); // page whose sheet edges are being adjusted
   const i0 = d ? invOf(d) : {};
   const emptyAtOpen = useEmptyAtOpen(drawer.id, { number: i0.number, kind: i0.kind && i0.kind !== 'rechnung' ? i0.kind : null, due: i0.due, net: i0.net, vat: i0.vat });
   if (!d)
@@ -515,7 +534,7 @@ export function InvoiceDrawer({ data, drawer }) {
   const i = invOf(d);
   const set = (patch) => setInvoice(d.id, patch);
   const setDoc = (patch) => updateDoc('documents', d.id, (x) => ({ ...x, ...patch }), 300);
-  const url = fileUrl(d);
+  const url = fileUrl(shownPage(pagesOf(d)[0], original));
   const isImg = (d.contentType || '').startsWith('image/');
   const hasFile = !!(d.assetId || d.dataUrl);
   const p = d.projectId ? data.projects?.[d.projectId] : null;
@@ -524,11 +543,10 @@ export function InvoiceDrawer({ data, drawer }) {
   const projects = Object.values(data.projects || {}).filter((x) => !x.archived || x.id === d.projectId);
   const remove = async () => {
     const a = await getAssets();
-    for (const pg of pagesOf(d))
-      if (pg.assetId)
-        try {
-          await a?.delete(pg.assetId);
-        } catch {}
+    for (const id of docAssetIds(d))
+      try {
+        await a?.delete(id);
+      } catch {}
     deleteDoc('documents', d.id);
     closeDrawer();
     toast('Rechnung gelöscht');
@@ -581,7 +599,7 @@ export function InvoiceDrawer({ data, drawer }) {
               <span>{hasFile ? 'Lädt …' : 'Ohne Beleg'}</span>
               {!hasFile ? (
                 <>
-                  <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { await addPages(d, [f]); if (avail !== false) readInto(d.id, [f]); } }} />
+                  <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { await addPages(d, [f], { ai: avail !== false }); if (avail !== false) readInto(d.id, [f]); } }} />
                   <button className="link small" onClick={() => fileRef.current?.click()}>
                     Beleg anhängen
                   </button>
@@ -598,7 +616,9 @@ export function InvoiceDrawer({ data, drawer }) {
           {i.skonto?.percent ? <span className="small muted">{String(i.skonto.percent).replace('.', ',')} % Skonto{i.skonto.until ? ` bis ${fmtDate(i.skonto.until)}` : ''}</span> : null}
         </div>
       </div>
-      <InvoicePages d={d} />
+      <InvoicePages d={d} original={original} onEdit={setEdit} ai={avail !== false} />
+      <ScanBar d={d} original={original} setOriginal={setOriginal} onEdit={setEdit} />
+      {edit != null && pagesOf(d)[edit] ? <ScanEditor key={edit} d={d} k={edit} onClose={() => setEdit(null)} /> : null}
       {busy ? <div className="callout"><span className="spin-dot" /> {busy}</div> : null}
       {i.summary ? <p className="ai-summary">{i.summary}</p> : null}
       {(i.warnings || []).length ? (

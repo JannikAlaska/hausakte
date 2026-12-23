@@ -8,6 +8,7 @@ import { toast, openDrawer, closeDrawer } from './state.js';
 import { uploadFiles } from './documents.jsx';
 import { aiReadImage, aiEnrichContact, aiLinkContact, aiErrorText, getLimits } from '../ai.js';
 import { getState, updateDoc, fileUrl } from '../store.js';
+import { scanOf } from '../invoices.js';
 import { GEWERKE, gewerk } from '../catalog.js';
 import { createContact, updateContact, deleteContact, contactLinks, projectContacts, setContactLinks, linksByName, mergeWebInfo, logoCandidates, hostOf, contactTitle } from '../contacts.js';
 import { patchProject } from '../actions.js';
@@ -463,7 +464,7 @@ export function ContactDrawer({ data, drawer }) {
           {l.docs.map((d) => (
             <li key={d.id}>
               <Icon name="file" size={13} />
-              <a className="link" href={fileUrl(d) || undefined} target="_blank" rel="noopener noreferrer">
+              <a className="link" href={fileUrl(scanOf(d) || d) || undefined} target="_blank" rel="noopener noreferrer">
                 {d.name}
               </a>
               <IconBtn icon="x" label="Lösen" size={13} onClick={() => unlink({ docs: [d.id] })} />

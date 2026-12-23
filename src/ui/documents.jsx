@@ -11,6 +11,7 @@ import { saveTextFile } from '../native.js';
 import { saveFileStatus } from '../download.js';
 import { putDoc, updateDoc, deleteDoc, getAssets, fileUrl, getState, exportData, clearAll, loadDataset, clearOfflineCopy } from '../store.js';
 import { aiReadImage } from '../ai.js';
+import { scanOf, docAssetIds } from '../invoices.js';
 import { isSupabaseMode, supa, signOut, updatePassword, listMembers, listInvites, createInvite, deleteInvite, authErrorText, MIN_PW } from '../supa.js';
 import { addCost, addMilestone } from '../actions.js';
 import { uid, todayISO, fmtDate, fmtEuro, isISO } from '../util.js';
@@ -198,11 +199,13 @@ export function UploadButton({ projectId, componentId, lineId, small, label = 'H
 
 // deletes a document together with its stored file
 export async function removeDocument(doc) {
-  if (doc.assetId) {
+  const ids = docAssetIds(doc);
+  if (ids.length) {
     const a = await getAssets();
-    try {
-      await a?.delete(doc.assetId);
-    } catch {}
+    for (const id of ids)
+      try {
+        await a?.delete(id);
+      } catch {}
   }
   deleteDoc('documents', doc.id);
 }
@@ -237,7 +240,7 @@ export function Lightbox({ doc, onClose }) {
           <b>{doc.name}</b>
           <IconBtn icon="x" label="Schließen" onClick={onClose} />
         </div>
-        <img src={fileUrl(doc)} alt={doc.name} />
+        <img src={fileUrl(scanOf(doc) || doc)} alt={doc.name} />
       </div>
     </div>,
     document.body,
@@ -352,7 +355,7 @@ function DocCard({ doc, data, compact, onOpen }) {
       toast('Datei konnte nicht geöffnet werden.', 'err');
     }
   };
-  const thumb = isImg && url ? <img src={url} alt="" loading="lazy" /> : <Icon name="file" size={26} />;
+  const thumb = isImg && url ? <img src={fileUrl(scanOf(doc) || doc) || url} alt="" loading="lazy" /> : <Icon name="file" size={26} />;
   const Opener = ({ className, style, children }) =>
     isImg || !url || inline ? (
       <button className={className} style={{ border: 0, padding: 0, ...style }} onClick={inline ? saveInline : openIt} aria-label={`${doc.name} ${inline ? 'speichern' : 'öffnen'}`}>

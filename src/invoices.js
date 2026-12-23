@@ -20,7 +20,16 @@ export const INV_KINDS = [
 const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
 export const isInvoice = (d) => d?.type === 'rechnung';
 // all pages of a scanned invoice: the document's own file first, then the added pages
-export const pagesOf = (d) => [...(d?.assetId || d?.dataUrl ? [{ assetId: d.assetId || null, dataUrl: d.dataUrl || null, contentType: d.contentType }] : []), ...(d?.pages || [])];
+export const pagesOf = (d) => [...(d?.assetId || d?.dataUrl ? [{ assetId: d.assetId || null, dataUrl: d.dataUrl || null, contentType: d.contentType, scan: d.scan }] : []), ...(d?.pages || [])];
+// A photographed page can carry a scan (see scan.js): the same page unwarped and evened out, shown in place of
+// the photo. The photo stays the record and is what the AI reads. scan is { assetId|dataUrl, outline, … } or,
+// when no scan was made, { skip: 'flat' | 'none' | 'error' }.
+export const scanOf = (pg) => (pg?.scan && (pg.scan.assetId || pg.scan.dataUrl) ? pg.scan : null);
+export const shownPage = (pg, original = false) => (!original && scanOf(pg)) || pg;
+export const isPhotoPage = (pg) => (pg?.contentType || '').startsWith('image/') && !!(pg.assetId || pg.dataUrl);
+export const pageKey = (pg) => pg?.assetId || pg?.dataUrl || null;
+// every stored file of a document: its pages and their scans
+export const docAssetIds = (d) => pagesOf(d).flatMap((pg) => [pg.assetId, pg.scan?.assetId]).filter(Boolean);
 export const invOf = (d) => d?.inv || {};
 export const invTotal = (d) => num(invOf(d).total) ?? (invOf(d).items || []).reduce((s, i) => s + (Number(i.amount) || 0), 0);
 export const invPaid = (d) => {
