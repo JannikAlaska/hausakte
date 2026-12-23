@@ -184,6 +184,8 @@ function stepAt(at, P, N, R) {
   while (!(ok(i) && score[i] >= 0.5 * top)) i++;
   // from the outermost strong step to the peak of that same edge
   while (ok(i + 1) && score[i + 1] > score[i]) i++;
+  // a step at the very end of the search may lie beyond it: not found here
+  if (i <= 0 || i >= n - 1) return null;
   let s = i - R;
   if (i > 0 && i < n - 1 && Number.isFinite(score[i - 1]) && Number.isFinite(score[i + 1])) {
     const den = score[i - 1] - 2 * score[i] + score[i + 1];
@@ -266,6 +268,62 @@ function fillOffsets(s, n) {
   return out;
 }
 
+// The found offsets with the jitter taken out (a textured table or a little blur moves single points by a pixel
+// or two, and that would bend lines across the whole sheet) but with the kinks of folds kept: the closest line
+// that bends at few points (an L1 trend filter, solved by reweighted least squares). With pin the corners stay
+// at 0; gaps carry no weight.
+function smoothOffsets(s, n, lam, pin = true) {
+  const N = n + 1;
+  const w = new Float64Array(N);
+  const y = new Float64Array(N);
+  for (let k = 1; k < n; k++)
+    if (!Number.isNaN(s[k])) {
+      w[k] = 1;
+      y[k] = s[k];
+    }
+  if (pin) w[0] = w[n] = 1e6;
+  let f = fillOffsets(s, n);
+  const A = new Float64Array(N * N);
+  const b = new Float64Array(N);
+  for (let it = 0; it < 40; it++) {
+    A.fill(0);
+    for (let k = 0; k < N; k++) {
+      A[k * N + k] = w[k];
+      b[k] = w[k] * y[k];
+    }
+    for (let k = 1; k < n; k++) {
+      const c = lam / 2 / Math.max(1e-3, Math.abs(f[k - 1] - 2 * f[k] + f[k + 1]));
+      const idx = [k - 1, k, k + 1];
+      const dv = [1, -2, 1];
+      for (let a = 0; a < 3; a++) for (let bb = 0; bb < 3; bb++) A[idx[a] * N + idx[bb]] += c * dv[a] * dv[bb];
+    }
+    // symmetric and positive definite: plain elimination
+    const M = Float64Array.from(A);
+    const r = Float64Array.from(b);
+    for (let i = 0; i < N; i++) {
+      const p = M[i * N + i];
+      for (let j = i + 1; j < Math.min(N, i + 3); j++) {
+        const q = M[j * N + i] / p;
+        if (!q) continue;
+        for (let k = i; k < Math.min(N, i + 3); k++) M[j * N + k] -= q * M[i * N + k];
+        r[j] -= q * r[i];
+      }
+    }
+    const next = new Float64Array(N);
+    for (let i = N - 1; i >= 0; i--) {
+      let v = r[i];
+      for (let k = i + 1; k < Math.min(N, i + 3); k++) v -= M[i * N + k] * next[k];
+      next[i] = v / M[i * N + i];
+    }
+    let change = 0;
+    for (let k = 0; k < N; k++) change = Math.max(change, Math.abs(next[k] - f[k]));
+    f = next;
+    if (change < 1e-3) break;
+  }
+  if (pin) f[0] = f[n] = 0;
+  return f;
+}
+
 // straight line through points (least squares, both directions): centre and unit direction
 function lineFit(pts) {
   if (pts.length < 3) return null;
@@ -289,6 +347,33 @@ function intersect(l1, l2) {
   return [l1.p[0] + t * l1.d[0], l1.p[1] + t * l1.d[1]];
 }
 
+const SMOOTH = 4; // how dearly a bend in a traced edge is paid for, in pixels of the grey copy
+const FLAT = 0.75; // pixels of the grey copy: closer to the curve than this, an edge is taken as the curve
+const MAX_BEND = 15; // degrees: folds of letters bend an edge by up to about 10° in a photo
+
+// the largest change of direction along a polyline, in degrees, comparing the stretches k - step..k and k..k + step
+function sharpestBend(pts, step) {
+  let top = 0;
+  for (let k = step; k + step < pts.length; k++) {
+    const a = [pts[k][0] - pts[k - step][0], pts[k][1] - pts[k - step][1]];
+    const b = [pts[k + step][0] - pts[k][0], pts[k + step][1] - pts[k][1]];
+    const ang = Math.abs(Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]));
+    top = Math.max(top, (ang * 180) / Math.PI);
+  }
+  return top;
+}
+
+// the found points of an edge, smoothed, without the corners (which may still be off)
+function smoothedEdge(tr, n) {
+  const off = smoothOffsets(tr.s, n, SMOOTH, false);
+  const pts = [];
+  for (let k = 1; k < n; k++) {
+    const { P, N } = tr.curve(k / n);
+    pts.push([P[0] + off[k] * N[0], P[1] + off[k] * N[1]]);
+  }
+  return pts;
+}
+
 // Snaps the outline to the paper's border: each edge is followed closely; the middle point is taken from
 // there and each corner is where the last stretches of its two edges meet (a folded sheet bends its edges,
 // so a curve through the whole edge would miss the corners). Weak or unclear edges stay as they are.
@@ -304,7 +389,8 @@ export function refineOutline(g, w, h, o) {
     const A = o.c[e];
     const B = o.c[(e + 1) % 4];
     const tr = traceEdge(at, A, B, o.m[e], C, R, n);
-    if (tr.found < 0.4 * (n - 1)) {
+    if (tr.found < 0.4 * (n - 1) || sharpestBend(smoothedEdge(tr, n), 3) > MAX_BEND) {
+      // no clear border, or the search jumped between borders (the sheet's and the table's)
       ends.push(null);
       continue;
     }
@@ -329,11 +415,16 @@ export function refineOutline(g, w, h, o) {
       }
       return list.length >= 3 ? lineFit(list) : null;
     };
+    // searched from the corner over a quarter of the edge, or from the first found point on if the border
+    // near the corner lies outside the search (the corner given is far off)
     const q = Math.round(n / 4);
-    ends.push({
-      a: stretch(Array.from({ length: q }, (_, i) => i + 1)),
-      b: stretch(Array.from({ length: q }, (_, i) => n - 1 - i)),
-    });
+    const from = (k0, dir) => {
+      let k = k0;
+      while (Number.isNaN(tr.s[k]) && Math.abs(k - k0) < n / 2) k += dir;
+      if (Number.isNaN(tr.s[k])) return [];
+      return Array.from({ length: q }, (_, i) => k + dir * i).filter((j) => j >= 1 && j <= n - 1);
+    };
+    ends.push({ a: stretch(from(1, 1)), b: stretch(from(n - 1, -1)) });
     // the middle: the found point there, or between its nearest neighbours
     const h2 = n / 2;
     let lo = h2;
@@ -372,13 +463,24 @@ export function edgeDetail(g, w, h, o, n = 64) {
   return [0, 1, 2, 3].map((e) => {
     const tr = traceEdge(at, o.c[e], o.c[(e + 1) % 4], o.m[e], C, R, n);
     if (tr.found < 0.3 * (n - 1)) return null;
-    const off = fillOffsets(tr.s, n);
+    const off = smoothOffsets(tr.s, n, SMOOTH);
+    // an edge that runs along the curve anyway keeps the curve
+    if (off.every((x) => Math.abs(x) < FLAT)) return null;
+    // the border stops being found well before a corner while running away from it: the corner is off, and
+    // the edge would have to be bent towards it on a guess
+    let first = 1;
+    let last = n - 1;
+    while (first < n && Number.isNaN(tr.s[first])) first++;
+    while (last > 0 && Number.isNaN(tr.s[last])) last--;
+    if ((first > 3 && Math.abs(off[first]) > 4 * FLAT) || (last < n - 3 && Math.abs(off[last]) > 4 * FLAT)) return null;
     const pts = [];
     for (let k = 0; k <= n; k++) {
       const { P, N } = tr.curve(k / n);
       pts.push([P[0] + off[k] * N[0], P[1] + off[k] * N[1]]);
     }
-    return pts;
+    // a sheet's edge bends gently even at a fold; a sharp bend means the search jumped to another border (the
+    // table's edge, a sheet underneath), and following it would bend the whole page: keep the curve then
+    return sharpestBend(pts, 3) > MAX_BEND ? null : pts;
   });
 }
 

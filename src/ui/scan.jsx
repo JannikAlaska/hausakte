@@ -16,7 +16,7 @@ const { useState, useEffect, useRef } = React;
 export const scanNote = (byHand) => `${byHand ? 'Die Blattkanten hast du selbst markiert.' : 'Die KI hat nur die Blattkanten markiert.'} Entzerren, Glätten von Knicken und Aufhellen geschieht rechnerisch aus deinem Foto – kein Zeichen wird neu erzeugt. Das Original-Foto bleibt gespeichert.`;
 
 // scans made by an earlier version (before folds and creases were smoothed) are made again from their outline
-const SCAN_VERSION = 2;
+const SCAN_VERSION = 3;
 
 // ---------- progress ----------
 const busy = new Map(); // doc id -> text; '*' -> the batch
