@@ -1,8 +1,9 @@
 // Photographed documents shown like a flatbed scan.
 // The AI only says where the sheet lies in the photo (its corners and the middle of each edge). Everything
-// after that is plain arithmetic on the photo's own pixels: the sheet is unwarped (perspective and a curved
-// page) and uneven lighting is evened out. Nothing is redrawn or filled in, so no word or number can change.
-// Parts of the sheet the photo does not show stay grey, so a missing piece is visible. The photo is kept.
+// after that is plain arithmetic on the photo's own pixels: the paper's border is followed closely, the sheet is
+// unwarped (perspective, a curved page, folds and creases) and uneven lighting and crease shadows are evened
+// out. Nothing is redrawn or filled in, so no word or number can change. Parts of the sheet the photo does
+// not show stay grey, so a missing piece is visible. The photo is kept.
 import { aiPageOutline } from './ai.js';
 
 // ---------- images ----------
@@ -82,6 +83,7 @@ const convex = (c) => {
 };
 const okPoint = (p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]));
 const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 export const straightMids = (c) => [mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]), mid(c[3], c[0])];
 
 // Checks and cleans an outline in pixel units (w x h). The corner order must go round clockwise: the other
@@ -139,118 +141,245 @@ function sampler(g, w, h) {
     return (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + w] * (1 - fx) + g[i + w + 1] * fx) * fy;
   };
 }
-// least squares s = a + b t + c t^2 (a straight edge gives c = 0, a curved page does not)
-function curveFit(pts) {
-  const S = [0, 0, 0, 0, 0];
-  const T = [0, 0, 0];
-  for (const p of pts) {
-    let x = 1;
-    for (let k = 0; k < 5; k++) {
-      S[k] += x;
-      if (k < 3) T[k] += x * p.s;
-      x *= p.t;
+// The border near P, searched along N (pointing into the sheet) within ±R: a step in brightness with an
+// even surface on both sides (a printed line or text next to it is not even). The paper's border is the
+// outermost strong step: a dark bar or a frame printed near the border lies further in and must not be taken
+// for it (that would cut off what lies outside of it). Returns { s, sign } with s to a tenth of a pixel.
+function stepAt(at, P, N, R) {
+  const n = 2 * R + 1;
+  const score = new Float32Array(n).fill(NaN);
+  const step = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = i - R;
+    let ma = 0;
+    let mb = 0;
+    let qa = 0;
+    let qb = 0;
+    let bad = false;
+    for (let q = 2; q <= 6; q++) {
+      const a = at(P[0] + (s + q) * N[0], P[1] + (s + q) * N[1]);
+      const b = at(P[0] + (s - q) * N[0], P[1] + (s - q) * N[1]);
+      if (Number.isNaN(a) || Number.isNaN(b)) {
+        bad = true;
+        break;
+      }
+      ma += a;
+      mb += b;
+      qa += a * a;
+      qb += b * b;
     }
+    if (bad) continue;
+    ma /= 5;
+    mb /= 5;
+    const sa = Math.sqrt(Math.max(0, qa / 5 - ma * ma));
+    const sb = Math.sqrt(Math.max(0, qb / 5 - mb * mb));
+    step[i] = ma - mb;
+    score[i] = Math.abs(ma - mb) - 0.8 * (sa + sb);
   }
-  const M = [
-    [S[0], S[1], S[2], T[0]],
-    [S[1], S[2], S[3], T[1]],
-    [S[2], S[3], S[4], T[2]],
-  ];
-  for (let i = 0; i < 3; i++) {
-    let piv = i;
-    for (let r = i + 1; r < 3; r++) if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
-    [M[i], M[piv]] = [M[piv], M[i]];
-    if (Math.abs(M[i][i]) < 1e-12) return null;
-    for (let r = 0; r < 3; r++) {
-      if (r === i) continue;
-      const f = M[r][i] / M[i][i];
-      for (let c = i; c < 4; c++) M[r][c] -= f * M[i][c];
-    }
+  const ok = (i) => i >= 0 && i < n && Math.abs(step[i]) >= 14 && score[i] >= 8;
+  let top = 0;
+  for (let i = 0; i < n; i++) if (ok(i)) top = Math.max(top, score[i]);
+  if (!top) return null;
+  let i = 0;
+  while (!(ok(i) && score[i] >= 0.5 * top)) i++;
+  // from the outermost strong step to the peak of that same edge
+  while (ok(i + 1) && score[i + 1] > score[i]) i++;
+  let s = i - R;
+  if (i > 0 && i < n - 1 && Number.isFinite(score[i - 1]) && Number.isFinite(score[i + 1])) {
+    const den = score[i - 1] - 2 * score[i] + score[i + 1];
+    if (den < 0) s += Math.max(-0.5, Math.min(0.5, (score[i - 1] - score[i + 1]) / (2 * den)));
   }
-  const [a, b, c] = [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
-  return { at: (t) => a + b * t + c * t * t };
+  return { s, sign: Math.sign(step[i]) };
 }
-function edgeShift(at, A, B, M, C, R) {
+
+// the edge from A to B as a curve through M (a quadratic Bezier with M at t = 0.5), with its normal into the sheet
+function edgeCurve(A, B, M, C) {
   const Q = [2 * M[0] - (A[0] + B[0]) / 2, 2 * M[1] - (A[1] + B[1]) / 2];
-  const found = [];
-  for (let k = 1; k <= 12; k++) {
-    const t = k / 13;
+  return (t) => {
     const u = 1 - t;
     const P = [u * u * A[0] + 2 * u * t * Q[0] + t * t * B[0], u * u * A[1] + 2 * u * t * Q[1] + t * t * B[1]];
     const T = [2 * u * (Q[0] - A[0]) + 2 * t * (B[0] - Q[0]), 2 * u * (Q[1] - A[1]) + 2 * t * (B[1] - Q[1])];
     const len = Math.hypot(T[0], T[1]) || 1;
     let N = [-T[1] / len, T[0] / len];
-    if (N[0] * (C[0] - P[0]) + N[1] * (C[1] - P[1]) < 0) N = [-N[0], -N[1]]; // pointing into the sheet
-    const cand = [];
-    for (let s = -R; s <= R; s += 1) {
-      const a = [];
-      const b = [];
-      for (let q = 2; q <= 6; q++) {
-        a.push(at(P[0] + (s + q) * N[0], P[1] + (s + q) * N[1]));
-        b.push(at(P[0] + (s - q) * N[0], P[1] + (s - q) * N[1]));
-      }
-      if (a.some(Number.isNaN) || b.some(Number.isNaN)) continue;
-      const ma = a.reduce((x, y) => x + y, 0) / 5;
-      const mb = b.reduce((x, y) => x + y, 0) / 5;
-      const sa = Math.sqrt(a.reduce((x, y) => x + (y - ma) ** 2, 0) / 5);
-      const sb = Math.sqrt(b.reduce((x, y) => x + (y - mb) ** 2, 0) / 5);
-      // a border has an even surface on both sides; a printed line or text next to it does not
-      const score = Math.abs(ma - mb) - 0.8 * (sa + sb);
-      if (Math.abs(ma - mb) >= 14 && score >= 8) cand.push({ s, step: ma - mb, score });
-    }
-    // the paper's border is the outermost strong step: a dark bar or a frame printed near the border is
-    // further in and must not be taken for it (that would cut off what lies outside of it)
-    const top = cand.reduce((m, c) => Math.max(m, c.score), 0);
-    const strong = cand.filter((c) => c.score >= 0.5 * top);
-    if (strong.length) {
-      // from the outermost strong step to the peak of that same edge
-      let i = cand.indexOf(strong.reduce((a, b) => (b.s < a.s ? b : a)));
-      while (cand[i + 1] && cand[i + 1].s === cand[i].s + 1 && cand[i + 1].score > cand[i].score) i++;
-      found.push({ t, s: cand[i].s, sign: Math.sign(cand[i].step), N });
+    if (N[0] * (C[0] - P[0]) + N[1] * (C[1] - P[1]) < 0) N = [-N[0], -N[1]];
+    return { P, N };
+  };
+}
+
+// Follows one edge closely (n pieces), so a fold or a crease that bends the border is followed too.
+// Returns the offset from the curve at t = k / n for k = 0..n (NaN where no clear border was found) and how
+// many points were found. Points that disagree with their neighbours are dropped (a shadow, a finger).
+function traceEdge(at, A, B, M, C, R, n) {
+  const curve = edgeCurve(A, B, M, C);
+  const s = new Float64Array(n + 1).fill(NaN);
+  const sign = new Int8Array(n + 1);
+  for (let k = 1; k < n; k++) {
+    const { P, N } = curve(k / n);
+    const st = stepAt(at, P, N, R);
+    if (st) {
+      s[k] = st.s;
+      sign[k] = st.sign;
     }
   }
   // the paper is brighter (or darker) than the table along the whole edge: keep the majority
-  const pos = found.filter((p) => p.sign > 0);
-  let pts = pos.length * 2 >= found.length ? pos : found.filter((p) => p.sign < 0);
-  if (pts.length < 6) return null;
-  let f = null;
-  for (let round = 0; round < 3; round++) {
-    f = curveFit(pts);
-    if (!f) return null;
-    const kept = pts.filter((p) => Math.abs(f.at(p.t) - p.s) <= 2.5);
-    if (kept.length < 6) return null;
-    if (kept.length === pts.length) break;
-    pts = kept;
+  let pos = 0;
+  let neg = 0;
+  for (let k = 1; k < n; k++) if (sign[k] > 0) pos++;
+  else if (sign[k] < 0) neg++;
+  const keep = pos >= neg ? 1 : -1;
+  for (let k = 1; k < n; k++) if (sign[k] !== keep) s[k] = NaN;
+  // a point that jumps away from its neighbours is not the border
+  const tol = Math.max(2, 0.004 * Math.hypot(B[0] - A[0], B[1] - A[1]));
+  for (let round = 0; round < 2; round++) {
+    const drop = [];
+    for (let k = 1; k < n; k++) {
+      if (Number.isNaN(s[k])) continue;
+      const near = [];
+      for (let j = k - 1; j >= 1 && near.length < 3; j--) if (!Number.isNaN(s[j])) near.push(s[j]);
+      for (let j = k + 1; j < n && near.length < 6; j++) if (!Number.isNaN(s[j])) near.push(s[j]);
+      if (near.length < 2) {
+        drop.push(k);
+        continue;
+      }
+      near.sort((a, b) => a - b);
+      const med = near.length % 2 ? near[(near.length - 1) / 2] : (near[near.length / 2 - 1] + near[near.length / 2]) / 2;
+      if (Math.abs(s[k] - med) > tol) drop.push(k);
+    }
+    for (const k of drop) s[k] = NaN;
   }
-  f = curveFit(pts);
-  if (!f) return null;
-  const clampR = (v) => Math.max(-R, Math.min(R, v));
-  const chord = [B[0] - A[0], B[1] - A[1]];
-  const cl = Math.hypot(chord[0], chord[1]) || 1;
-  let Nc = [-chord[1] / cl, chord[0] / cl];
-  if (Nc[0] * (C[0] - M[0]) + Nc[1] * (C[1] - M[1]) < 0) Nc = [-Nc[0], -Nc[1]];
-  return { a: clampR(f.at(0)), b: clampR(f.at(1)), m: clampR(f.at(0.5)), N: Nc };
+  let found = 0;
+  for (let k = 1; k < n; k++) if (!Number.isNaN(s[k])) found++;
+  return { s, found, curve };
 }
+
+// fills the gaps between found offsets in a straight line; the ends (the corners) stay where they are
+function fillOffsets(s, n) {
+  const out = Float64Array.from(s);
+  out[0] = 0;
+  out[n] = 0;
+  let last = 0;
+  for (let k = 1; k <= n; k++) {
+    if (Number.isNaN(out[k])) continue;
+    for (let j = last + 1; j < k; j++) out[j] = out[last] + ((out[k] - out[last]) * (j - last)) / (k - last);
+    last = k;
+  }
+  return out;
+}
+
+// straight line through points (least squares, both directions): centre and unit direction
+function lineFit(pts) {
+  if (pts.length < 3) return null;
+  const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+  const cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const [x, y] of pts) {
+    sxx += (x - cx) ** 2;
+    sxy += (x - cx) * (y - cy);
+    syy += (y - cy) ** 2;
+  }
+  const a = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return { p: [cx, cy], d: [Math.cos(a), Math.sin(a)] };
+}
+function intersect(l1, l2) {
+  const den = l1.d[0] * l2.d[1] - l1.d[1] * l2.d[0];
+  if (Math.abs(den) < 0.2) return null; // nearly parallel
+  const t = ((l2.p[0] - l1.p[0]) * l2.d[1] - (l2.p[1] - l1.p[1]) * l2.d[0]) / den;
+  return [l1.p[0] + t * l1.d[0], l1.p[1] + t * l1.d[1]];
+}
+
+// Snaps the outline to the paper's border: each edge is followed closely; the middle point is taken from
+// there and each corner is where the last stretches of its two edges meet (a folded sheet bends its edges,
+// so a curve through the whole edge would miss the corners). Weak or unclear edges stay as they are.
 export function refineOutline(g, w, h, o) {
   const at = sampler(g, w, h);
   const R = Math.max(6, Math.round(0.02 * Math.hypot(w, h)));
   const C = [o.c.reduce((s, p) => s + p[0], 0) / 4, o.c.reduce((s, p) => s + p[1], 0) / 4];
-  const c = o.c.map((p) => [...p]);
+  const n = 64;
+  const ends = [];
   const m = o.m.map((p) => [...p]);
   let moved = 0;
   for (let e = 0; e < 4; e++) {
-    const [ia, ib] = [e, (e + 1) % 4];
-    const sh = edgeShift(at, o.c[ia], o.c[ib], o.m[e], C, R);
-    if (!sh) continue;
+    const A = o.c[e];
+    const B = o.c[(e + 1) % 4];
+    const tr = traceEdge(at, A, B, o.m[e], C, R, n);
+    if (tr.found < 0.4 * (n - 1)) {
+      ends.push(null);
+      continue;
+    }
     moved++;
-    c[ia][0] += sh.a * sh.N[0];
-    c[ia][1] += sh.a * sh.N[1];
-    c[ib][0] += sh.b * sh.N[0];
-    c[ib][1] += sh.b * sh.N[1];
-    m[e][0] += sh.m * sh.N[0];
-    m[e][1] += sh.m * sh.N[1];
+    const pt = (k) => {
+      const { P, N } = tr.curve(k / n);
+      return [P[0] + tr.s[k] * N[0], P[1] + tr.s[k] * N[1]];
+    };
+    // the last straight stretch before a corner: grown from the corner inwards while the points stay on a line
+    // (a fold further in bends the edge)
+    const tol = Math.max(1.5, 0.002 * dist(A, B));
+    const stretch = (ks) => {
+      const list = [];
+      for (const k of ks) {
+        if (Number.isNaN(tr.s[k])) continue;
+        const p = pt(k);
+        if (list.length >= 3) {
+          const l = lineFit(list);
+          if (Math.abs((p[0] - l.p[0]) * l.d[1] - (p[1] - l.p[1]) * l.d[0]) > tol) break;
+        }
+        list.push(p);
+      }
+      return list.length >= 3 ? lineFit(list) : null;
+    };
+    const q = Math.round(n / 4);
+    ends.push({
+      a: stretch(Array.from({ length: q }, (_, i) => i + 1)),
+      b: stretch(Array.from({ length: q }, (_, i) => n - 1 - i)),
+    });
+    // the middle: the found point there, or between its nearest neighbours
+    const h2 = n / 2;
+    let lo = h2;
+    let hi = h2;
+    while (lo > 0 && Number.isNaN(tr.s[lo])) lo--;
+    while (hi < n && Number.isNaN(tr.s[hi])) hi++;
+    if (lo > 0 && hi < n && hi - lo <= 6) {
+      const off = lo === hi ? tr.s[lo] : tr.s[lo] + ((tr.s[hi] - tr.s[lo]) * (h2 - lo)) / (hi - lo);
+      const { P, N } = tr.curve(0.5);
+      m[e] = [P[0] + off * N[0], P[1] + off * N[1]];
+    }
   }
+  const c = o.c.map((p, i) => {
+    const before = ends[(i + 3) % 4]?.b; // the edge that ends here
+    const after = ends[i]?.a; // the edge that starts here
+    let q = null;
+    if (before && after) q = intersect(before, after);
+    else if (before || after) {
+      // only one edge is clear: slide the corner onto it
+      const l = before || after;
+      const t = (p[0] - l.p[0]) * l.d[0] + (p[1] - l.p[1]) * l.d[1];
+      q = [l.p[0] + t * l.d[0], l.p[1] + t * l.d[1]];
+    }
+    return q && dist(q, p) <= 1.5 * R ? q : [...p];
+  });
   return { c, m, moved };
+}
+
+// The border followed closely for rendering: n + 1 points per edge in the photo's pixels (the corners
+// themselves stay as given), or null for an edge without a clear border. Searched only a little to both sides,
+// so an outline set by hand is not pulled away.
+export function edgeDetail(g, w, h, o, n = 64) {
+  const at = sampler(g, w, h);
+  const R = Math.max(4, Math.round(0.012 * Math.hypot(w, h)));
+  const C = [o.c.reduce((s, p) => s + p[0], 0) / 4, o.c.reduce((s, p) => s + p[1], 0) / 4];
+  return [0, 1, 2, 3].map((e) => {
+    const tr = traceEdge(at, o.c[e], o.c[(e + 1) % 4], o.m[e], C, R, n);
+    if (tr.found < 0.3 * (n - 1)) return null;
+    const off = fillOffsets(tr.s, n);
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const { P, N } = tr.curve(k / n);
+      pts.push([P[0] + off[k] * N[0], P[1] + off[k] * N[1]]);
+    }
+    return pts;
+  });
 }
 
 // ---------- detection ----------
@@ -330,7 +459,8 @@ function zhang(c, u0, v0) {
   return { n2, n3, f2: -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]) };
 }
 const ratioAt = ({ n2, n3 }, f2) => Math.sqrt((n2[0] ** 2 + n2[1] ** 2) / f2 + n2[2] ** 2) / Math.sqrt((n3[0] ** 2 + n3[1] ** 2) / f2 + n3[2] ** 2);
-export function sheetAspect(c, u0, v0) {
+// the camera's focal length in pixels, as weighed above
+export function focalOf(c, u0, v0) {
   const d = Math.hypot(2 * u0, 2 * v0);
   const base = zhang(c, u0, v0);
   const prior = Math.log(0.65 * d);
@@ -358,11 +488,13 @@ export function sheetAspect(c, u0, v0) {
       logf = (est / s2 + prior / priorSpread ** 2) / (1 / s2 + 1 / priorSpread ** 2);
     }
   }
-  const f = Math.min(2 * d, Math.max(0.35 * d, Math.exp(logf)));
-  const r = ratioAt(base, f * f);
+  return Math.min(2 * d, Math.max(0.35 * d, Math.exp(logf)));
+}
+export function sheetAspect(c, u0, v0) {
+  const f = focalOf(c, u0, v0);
+  const r = ratioAt(zhang(c, u0, v0), f * f);
   return Number.isFinite(r) && r > 0.1 && r < 10 ? r : null;
 }
-const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 export function scanAspect(c, W, H, format) {
   let r = sheetAspect(c, W / 2, H / 2) || (dist(c[0], c[1]) + dist(c[3], c[2])) / (dist(c[0], c[3]) + dist(c[1], c[2]));
   // DIN paper (A4, A5): the exact ratio when the estimate is close
@@ -511,9 +643,6 @@ function evenLight(img, mask) {
       }
     cur = next;
   }
-  // light tone curve: clean paper white, ink a little deeper
-  const lut = new Uint8ClampedArray(512);
-  for (let i = 0; i < 512; i++) lut[i] = Math.round(255 * Math.min(1, i / 243) ** 1.1);
   for (let y = 0; y < H; y++) {
     const fy = Math.max(0, Math.min(gh - 1, (y + 0.5) / b - 0.5));
     const iy = Math.min(gh - 2, Math.floor(fy));
@@ -531,36 +660,316 @@ function evenLight(img, mask) {
       const j = i * 4;
       for (let ch = 0; ch < 3; ch++) {
         const v = (cur[q00 + ch] * (1 - tx) + cur[q01 + ch] * tx) * (1 - ty) + (cur[q10 + ch] * (1 - tx) + cur[q11 + ch] * tx) * ty;
-        data[j + ch] = lut[Math.min(511, Math.round((data[j + ch] * 255) / Math.max(1, v)))];
+        data[j + ch] = (data[j + ch] * 255) / Math.max(1, v);
       }
     }
   }
 }
 
-// Renders the scan from the photo and an outline (fractions of the photo). Returns { blob, w, h }.
-export async function renderScan(blob, outline, { format = null, maxSide = 2800 } = {}) {
-  const img = await loadImage(blob);
-  const [sw, sh] = fit(img.naturalWidth, img.naturalHeight, 3600);
-  const { ctx } = canvasOf(img, sw, sh);
-  const src = ctx.getImageData(0, 0, sw, sh).data;
-  const c = outline.c.map(([x, y]) => [x * sw, y * sh]);
-  const m = outline.m.map(([x, y]) => [x * sw, y * sh]);
+// Creases. A fold leaves a narrow shadow across the sheet, too narrow for evenLight's estimate of the paper.
+// The paper's brightness is measured along the scan in strips (the brighter quarter of each strip's row, so
+// text in between does not count); a dip that runs through the strips from one border of the sheet to the
+// other is a crease and is lifted back to the paper's brightness, ink included. Printed lines are too thin
+// to count; grey bands, tables and text stop short of the borders and stay as they are.
+function evenFolds(img, mask) {
+  const { width: W, height: H, data } = img;
+  const mm = Math.max(W, H) / 297; // about one millimetre (A4)
+  const lum = new Uint8Array(W * H);
+  for (let i = 0, j = 0; i < lum.length; i++, j += 4) lum[i] = (data[j] * 77 + data[j + 1] * 150 + data[j + 2] * 29) >> 8;
+  for (const vertical of [false, true]) {
+    const len = vertical ? W : H; // positions along the profile
+    const span = vertical ? H : W; // the extent a crease crosses
+    // strips across: a narrow one at each border (where nothing is printed) and ten in between
+    const edge = Math.max(3, Math.round(0.03 * span));
+    const cuts = [0, edge];
+    for (let k = 1; k < 10; k++) cuts.push(Math.round(edge + ((span - 2 * edge) * k) / 10));
+    cuts.push(span - edge, span);
+    const S = cuts.length - 1;
+    const prof = Array.from({ length: S }, () => new Float32Array(len).fill(NaN));
+    const hist = new Uint32Array(256);
+    for (let pos = 0; pos < len; pos++)
+      for (let s = 0; s < S; s++) {
+        hist.fill(0);
+        let n = 0;
+        for (let a = cuts[s]; a < cuts[s + 1]; a++) {
+          const i = vertical ? a * W + pos : pos * W + a;
+          if (mask[i]) continue;
+          hist[lum[i]]++;
+          n++;
+        }
+        if (n < 0.3 * (cuts[s + 1] - cuts[s])) continue;
+        let need = Math.max(1, Math.round(0.25 * n));
+        let v = 255;
+        for (; v > 0; v--) {
+          need -= hist[v];
+          if (need <= 0) break;
+        }
+        prof[s][pos] = v;
+      }
+    // closing (largest, then smallest nearby): printed lines thinner than about a millimetre drop out
+    const run = (arr, r, pick) => {
+      const out = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        let best = NaN;
+        for (let j = Math.max(0, i - r); j <= Math.min(len - 1, i + r); j++) {
+          const v = arr[j];
+          if (Number.isNaN(v)) continue;
+          if (Number.isNaN(best) || pick(v, best)) best = v;
+        }
+        out[i] = best;
+      }
+      return out;
+    };
+    const r1 = Math.max(2, Math.round(0.45 * mm));
+    const r2 = Math.round(15 * mm);
+    const ratio = prof.map((p) => {
+      const closed = run(run(p, r1, (a, b) => a > b), r1, (a, b) => a < b);
+      const base = run(closed, r2, (a, b) => a > b);
+      return closed.map((v, i) => (Number.isNaN(v) || !(base[i] > 0) ? NaN : Math.min(1, v / base[i])));
+    });
+    // a crease may run a little slanted: each strip's dip is widened before the strips are compared
+    const slant = Math.max(3, Math.round(0.004 * span));
+    const dips = ratio.map((d) => {
+      const out = new Uint8Array(len);
+      for (let i = 0; i < len; i++) if (d[i] < 0.97) for (let j = Math.max(0, i - slant); j <= Math.min(len - 1, i + slant); j++) out[j] = 1;
+      return out;
+    });
+    const line = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      let measured = 0;
+      let dipping = 0;
+      for (let s = 0; s < S; s++) {
+        if (Number.isNaN(ratio[s][i])) continue;
+        measured++;
+        if (dips[s][i]) dipping++;
+      }
+      const outer = (s) => Number.isNaN(ratio[s][i]) || dips[s][i];
+      line[i] = measured >= 6 && dipping >= measured - 1 && outer(0) && outer(S - 1) ? 1 : 0;
+    }
+    // each run of crease positions: not too wide (that is a lighting matter) and not too dark (that is print)
+    for (let i = 0; i < len; ) {
+      if (!line[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < len && line[j]) j++;
+      const a = Math.max(0, i - slant);
+      const b = Math.min(len, j + slant);
+      let deepest = 1;
+      let at = a;
+      for (let k = a; k < b; k++) {
+        const ds = ratio.map((d) => d[k]).filter((v) => !Number.isNaN(v)).sort((x, y) => x - y);
+        if (ds.length && ds[ds.length >> 1] < deepest) {
+          deepest = ds[ds.length >> 1];
+          at = k;
+        }
+      }
+      // a shadow keeps the paper's colour; a coloured band at the border does not
+      const rgb = [0, 0, 0];
+      for (const [t0, t1] of [[0, cuts[1]], [cuts[S - 1], span]])
+        for (let t = t0; t < t1; t++) {
+          const idx = vertical ? t * W + at : at * W + t;
+          if (mask[idx]) continue;
+          for (let ch = 0; ch < 3; ch++) rgb[ch] += data[idx * 4 + ch];
+        }
+      const hue = (Math.max(...rgb) - Math.min(...rgb)) / Math.max(1, (rgb[0] + rgb[1] + rgb[2]) / 3);
+      if (j - i <= 25 * mm && deepest >= 0.6 && hue <= 0.06) {
+        const centre = cuts.slice(0, S).map((c, s) => (c + cuts[s + 1]) / 2);
+        for (let k = a; k < b; k++) {
+          const f = ratio.map((d) => (Number.isNaN(d[k]) ? 1 : 1 / Math.max(0.6, d[k])));
+          for (let t = 0; t < span; t++) {
+            const idx = vertical ? t * W + k : k * W + t;
+            if (mask[idx]) continue;
+            let s = 0;
+            while (s < S - 2 && centre[s + 1] < t) s++;
+            const w = Math.max(0, Math.min(1, (t - centre[s]) / (centre[s + 1] - centre[s])));
+            const g = f[s] * (1 - w) + f[s + 1] * w;
+            if (g <= 1.001) continue;
+            const q = idx * 4;
+            data[q] *= g;
+            data[q + 1] *= g;
+            data[q + 2] *= g;
+            lum[idx] = Math.min(255, lum[idx] * g);
+          }
+        }
+      }
+      i = j;
+    }
+  }
+}
+
+// light tone curve: clean paper white, ink a little deeper
+function toneCurve(img, mask) {
+  const lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) lut[i] = Math.round(255 * Math.min(1, i / 243) ** 1.1);
+  const d = img.data;
+  for (let i = 0, j = 0; i < mask.length; i++, j += 4) {
+    if (mask[i]) continue;
+    d[j] = lut[d[j]];
+    d[j + 1] = lut[d[j + 1]];
+    d[j + 2] = lut[d[j + 2]];
+  }
+}
+
+// Where each point of the scan lies in the photo. The sheet is first flattened by the perspective of its four
+// corners (the unit square); inside that square each edge is bent as the paper's border runs (the followed
+// border where there is one, else the curve through the edge's middle point), and the inside follows its edges
+// (a Coons patch). A folded sheet is not flat: a part that rises towards the camera looks bigger and a tilted
+// part shorter, so the points along each edge are spaced by their true distance on the paper. That distance
+// comes from the camera's view: across the sheet, every row has the sheet's width and runs in the same
+// direction (the direction of the top and bottom edges), which fixes how far away each row is.
+// detail: the followed border per edge (edgeDetail) in the same pixels as c and m, or null.
+// center, focal: the camera's centre and focal length in those pixels (omitted: no spacing by true distance).
+export function sheetMap(c, m, detail, center = null, focal = 0) {
   const Hm = squareToQuad(c);
   const Hi = invert3(Hm);
-  // how far each edge bends, measured in the flattened sheet (0 = straight)
-  const lim = (v) => Math.max(-0.06, Math.min(0.06, v));
-  const [mt, mr, mb, ml] = m.map((p) => apply(Hi, p[0], p[1]));
-  const dt = lim(mt[1]);
-  const dr = lim(mr[0] - 1);
-  const db = lim(mb[1] - 1);
-  const dl = lim(ml[0]);
+  const K = 256;
+  const lim = (v) => Math.max(-0.08, Math.min(0.08, v));
+  // per edge: how far it lies off the square, sampled along it (top, right, bottom, left)
+  const tables = [0, 1, 2, 3].map((e) => {
+    const along = e % 2 ? 1 : 0; // the coordinate along the edge in the square
+    const base = e === 1 || e === 2 ? 1 : 0; // where the straight edge would be
+    const tab = new Float64Array(K + 1);
+    const pts = detail?.[e]?.map((p) => apply(Hi, p[0], p[1])).filter((q) => Number.isFinite(q[0]) && Number.isFinite(q[1]));
+    if (pts && pts.length >= 3) {
+      const list = pts.map((q) => [q[along], lim(q[1 - along] - base)]).filter((q) => q[0] > 0 && q[0] < 1);
+      list.push([0, 0], [1, 0]);
+      list.sort((a, b) => a[0] - b[0]);
+      let j = 0;
+      for (let i = 0; i <= K; i++) {
+        const t = i / K;
+        while (j < list.length - 2 && list[j + 1][0] < t) j++;
+        const [t0, v0] = list[j];
+        const [t1, v1] = list[j + 1];
+        tab[i] = t1 > t0 ? v0 + ((v1 - v0) * Math.max(0, Math.min(1, (t - t0) / (t1 - t0)))) : v0;
+      }
+    } else {
+      const q = apply(Hi, m[e][0], m[e][1]);
+      const d = lim(q[1 - along] - base);
+      for (let i = 0; i <= K; i++) tab[i] = (4 * i * (K - i) * d) / (K * K);
+    }
+    return tab;
+  });
+  const look = (tab, t) => {
+    const f = Math.max(0, Math.min(K, t * K));
+    const i = Math.min(K - 1, Math.floor(f));
+    return tab[i] + (tab[i + 1] - tab[i]) * (f - i);
+  };
+  const [top, right, bottom, left] = tables;
+  // each edge as a point in the square at its own parameter t
+  const edgePt = [
+    (t) => [t, look(top, t)],
+    (t) => [1 + look(right, t), t],
+    (t) => [t, 1 + look(bottom, t)],
+    (t) => [look(left, t), t],
+  ];
+  // for each edge: the parameter t at a given share of its true length (identity when unknown)
+  const spacing = [null, null, null, null];
+  if (center && focal > 0) {
+    const ray = (q) => {
+      const [x, y] = apply(Hm, q[0], q[1]);
+      return [(x - center[0]) / focal, (y - center[1]) / focal, 1];
+    };
+    const dir = (h) => {
+      const v = [(h[0] - center[0] * h[2]) / focal, (h[1] - center[1] * h[2]) / focal, h[2]];
+      const l = Math.hypot(v[0], v[1], v[2]);
+      return l > 0 ? v.map((x) => x / l) : null;
+    };
+    // the directions of the sheet's rows and columns in space (the vanishing points of opposite edges)
+    const du = dir([Hm[0], Hm[3], Hm[6]]);
+    const dv = dir([Hm[1], Hm[4], Hm[7]]);
+    // pairs of opposite edges: left/right are spaced by rows (direction du), top/bottom by columns (dv)
+    for (const [ea, eb, d] of [[3, 1, du], [0, 2, dv]]) {
+      if (!d) continue;
+      const lenA = [0];
+      const lenB = [0];
+      let prevA = null;
+      let prevB = null;
+      let ok = true;
+      for (let k = 0; k <= K && ok; k++) {
+        const t = k / K;
+        const ra = ray(edgePt[ea](t));
+        const rb = ray(edgePt[eb](t));
+        // za * ra + d = zb * rb (the row from a to b has the sheet's size and runs along d): least squares
+        const a11 = ra[0] * ra[0] + ra[1] * ra[1] + ra[2] * ra[2];
+        const a12 = -(ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2]);
+        const a22 = rb[0] * rb[0] + rb[1] * rb[1] + rb[2] * rb[2];
+        const b1 = -(ra[0] * d[0] + ra[1] * d[1] + ra[2] * d[2]);
+        const b2 = rb[0] * d[0] + rb[1] * d[1] + rb[2] * d[2];
+        const det = a11 * a22 - a12 * a12;
+        const za = (b1 * a22 - a12 * b2) / det;
+        const zb = (a11 * b2 - a12 * b1) / det;
+        if (!(za > 0) || !(zb > 0) || !Number.isFinite(za) || !Number.isFinite(zb)) ok = false;
+        const pa = ra.map((x) => x * za);
+        const pb = rb.map((x) => x * zb);
+        if (prevA) {
+          lenA.push(lenA[k - 1] + Math.hypot(pa[0] - prevA[0], pa[1] - prevA[1], pa[2] - prevA[2]));
+          lenB.push(lenB[k - 1] + Math.hypot(pb[0] - prevB[0], pb[1] - prevB[1], pb[2] - prevB[2]));
+        }
+        prevA = pa;
+        prevB = pb;
+      }
+      if (!ok) continue;
+      for (const [e, len] of [[ea, lenA], [eb, lenB]]) {
+        const total = len[K];
+        if (!(total > 0)) continue;
+        // invert: t at each share of the length
+        const inv = new Float64Array(K + 1);
+        let j = 0;
+        let worst = 0;
+        for (let i = 0; i <= K; i++) {
+          const want = (i / K) * total;
+          while (j < K - 1 && len[j + 1] < want) j++;
+          const span = len[j + 1] - len[j];
+          inv[i] = (j + (span > 0 ? Math.max(0, Math.min(1, (want - len[j]) / span)) : 0)) / K;
+          worst = Math.max(worst, Math.abs(inv[i] - i / K));
+        }
+        // a spacing that differs wildly from the perspective's is a wrong reading, not a fold
+        if (worst <= 0.12) spacing[e] = inv;
+      }
+    }
+  }
+  const param = (e, t) => (spacing[e] ? look(spacing[e], t) : t);
+  return (u, v) => {
+    const L = edgePt[3](param(3, v));
+    const R = edgePt[1](param(1, v));
+    const T = edgePt[0](param(0, u));
+    const B = edgePt[2](param(2, u));
+    const x = (1 - u) * L[0] + u * R[0] + (1 - v) * T[0] + v * B[0] - u;
+    const y = (1 - u) * L[1] + u * R[1] + (1 - v) * T[1] + v * B[1] - v;
+    return apply(Hm, x, y);
+  };
+}
+
+// The photo at working size and where each point of the scan comes from: at(u, v) for u, v in 0..1, in the
+// working photo's pixels; W x H is the scan's size.
+export async function scanGeometry(blob, outline, { format = null, maxSide = 2800 } = {}) {
+  const img = await loadImage(blob);
+  const [sw, sh] = fit(img.naturalWidth, img.naturalHeight, 3600);
+  const c = outline.c.map(([x, y]) => [x * sw, y * sh]);
+  const m = outline.m.map(([x, y]) => [x * sw, y * sh]);
+  // the paper's border, followed on a smaller grey copy
+  const [gw, gh] = fit(img.naturalWidth, img.naturalHeight, 1600);
+  const [kx, ky] = [gw / sw, gh / sh];
+  const small = (list) => list.map(([x, y]) => [x * kx, y * ky]);
+  const detail = edgeDetail(grayOf(img, gw, gh), gw, gh, { c: small(c), m: small(m) });
+  const edges = detail.map((pts) => pts && pts.map(([x, y]) => [x / kx, y / ky]));
+  const at = sheetMap(c, m, edges, [sw / 2, sh / 2], focalOf(c, sw / 2, sh / 2));
   const ratio = scanAspect(c, sw, sh, format);
   const longSrc = Math.max(dist(c[0], c[1]), dist(c[3], c[2]), dist(c[0], c[3]), dist(c[1], c[2]));
   const L = Math.round(Math.max(1200, Math.min(maxSide, longSrc)));
   const W = ratio >= 1 ? L : Math.round(L * ratio);
   const H = ratio >= 1 ? Math.round(L / ratio) : L;
-  // where each point of the scan comes from in the photo: the edges are curved (Coons patch) inside the
-  // flattened sheet, then the perspective is applied; computed on a grid and interpolated in between
+  return { img, sw, sh, at, W, H, edges };
+}
+
+// Renders the scan from the photo and an outline (fractions of the photo). Returns { blob, w, h }.
+export async function renderScan(blob, outline, opts = {}) {
+  const { img, sw, sh, at, W, H } = await scanGeometry(blob, outline, opts);
+  const { ctx } = canvasOf(img, sw, sh);
+  const src = ctx.getImageData(0, 0, sw, sh).data;
+  // computed on a grid and interpolated in between
   const G = 8;
   const gx = Math.ceil(W / G) + 1;
   const gy = Math.ceil(H / G) + 1;
@@ -570,9 +979,7 @@ export async function renderScan(blob, outline, { format = null, maxSide = 2800 
       // a hair inside the sheet's border, so no strip of the table shows (printers leave a wider margin)
       const u = EDGE + (1 - 2 * EDGE) * Math.min(1, (i * G) / W);
       const v = EDGE + (1 - 2 * EDGE) * Math.min(1, (j * G) / H);
-      const x = u + 4 * v * (1 - v) * ((1 - u) * dl + u * dr);
-      const y = v + 4 * u * (1 - u) * ((1 - v) * dt + v * db);
-      const [px, py] = apply(Hm, x, y);
+      const [px, py] = at(u, v);
       map[(j * gx + i) * 2] = px;
       map[(j * gx + i) * 2 + 1] = py;
     }
@@ -610,6 +1017,8 @@ export async function renderScan(blob, outline, { format = null, maxSide = 2800 
   }
   await pause();
   evenLight(out, mask);
+  evenFolds(out, mask);
+  toneCurve(out, mask);
   const cv = document.createElement('canvas');
   cv.width = W;
   cv.height = H;

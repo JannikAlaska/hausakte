@@ -13,7 +13,10 @@ import { aiErrorText, isHardAiError } from '../ai.js';
 
 const { useState, useEffect, useRef } = React;
 
-export const scanNote = (byHand) => `${byHand ? 'Die Blattkanten hast du selbst markiert.' : 'Die KI hat nur die Blattkanten markiert.'} Entzerrt und aufgehellt wird rechnerisch aus deinem Foto – kein Zeichen wird neu erzeugt. Das Original-Foto bleibt gespeichert.`;
+export const scanNote = (byHand) => `${byHand ? 'Die Blattkanten hast du selbst markiert.' : 'Die KI hat nur die Blattkanten markiert.'} Entzerren, Glätten von Knicken und Aufhellen geschieht rechnerisch aus deinem Foto – kein Zeichen wird neu erzeugt. Das Original-Foto bleibt gespeichert.`;
+
+// scans made by an earlier version (before folds and creases were smoothed) are made again from their outline
+const SCAN_VERSION = 2;
 
 // ---------- progress ----------
 const busy = new Map(); // doc id -> text; '*' -> the batch
@@ -93,7 +96,7 @@ async function makeScan(docId, pg, k, blob, { outline = null, format = null, by 
   const out = await renderScan(blob, outline, { format });
   const st = await storeFile(new File([out.blob], 'scan.jpg', { type: 'image/jpeg' }), { quiet: true });
   if (!st) throw { code: 'store_failed' };
-  const old = putScan(docId, key, { ...st, outline, aiOutline, format: format || null, w: out.w, h: out.h, by, at: Date.now() }, k);
+  const old = putScan(docId, key, { ...st, outline, aiOutline, format: format || null, w: out.w, h: out.h, by, v: SCAN_VERSION, at: Date.now() }, k);
   // the replaced scan's file, or this one if the page was removed meanwhile
   await dropAsset(old === undefined ? st.assetId : old?.assetId);
   return 'made';
@@ -139,6 +142,27 @@ export function scanInBackground(docId, files, { loud = false } = {}) {
     .catch((e) => {
       if (loud) toast(`Scan nicht möglich: ${aiErrorText(e)}`, 'err', 6000);
     });
+}
+
+// Scans of an earlier version are made again from their stored outline: no AI is asked, nothing is marked anew.
+async function refreshScans(docId) {
+  const d = getState().documents?.[docId];
+  if (!d || busy.has(docId)) return;
+  const todo = pagesOf(d)
+    .map((pg, k) => ({ pg, k }))
+    .filter(({ pg }) => isPhotoPage(pg) && scanOf(pg)?.outline && (scanOf(pg).v || 1) < SCAN_VERSION);
+  if (!todo.length) return;
+  try {
+    for (const { pg, k } of todo) {
+      setBusy(docId, 'Scan wird mit geglätteten Knicken neu berechnet …');
+      const sc = scanOf(pg);
+      try {
+        await makeScan(docId, pg, k, await pageBlob(pg), { outline: sc.outline, format: sc.format, by: sc.by || 'ki', aiOutline: sc.aiOutline || null });
+      } catch {}
+    }
+  } finally {
+    setBusy(docId, null);
+  }
 }
 
 export const unscannedPages = (list) => list.reduce((n, d) => n + pagesOf(d).filter((pg) => isPhotoPage(pg) && !pg.scan).length, 0);
@@ -191,6 +215,9 @@ export function ScanBatch({ list }) {
 export function ScanBar({ d, original, setOriginal, onEdit }) {
   const avail = useAiAvailable();
   const run = useScanBusy(d.id);
+  useEffect(() => {
+    refreshScans(d.id);
+  }, [d.id]);
   const pages = pagesOf(d);
   const photos = pages.filter(isPhotoPage);
   if (!photos.length) return null;
